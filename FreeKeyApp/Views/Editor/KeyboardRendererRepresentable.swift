@@ -1,0 +1,114 @@
+import InputEngine
+import KeyboardCore
+import KeyboardRenderer
+import SwiftUI
+import UIKit
+
+/// Hosts the shared UIKit `FreeCanvasKeyboardView` in either `.editorPreview` or `.interactive` mode.
+struct KeyboardRendererRepresentable: UIViewRepresentable {
+    let preset: KeyboardPreset
+    let activeLayer: LayerId
+    let isDarkAppearance: Bool
+    let renderMode: FreeCanvasKeyboardView.RenderMode
+    var isShifted: Bool = false
+    var isCapsLocked: Bool = false
+    var preedit: String = ""
+    var candidates: [CandidateItem] = []
+    var isChineseActive: Bool = true
+    var assetResolver: (String) -> URL? = { _ in nil }
+    var onKeyAction: ((KeyAction) -> Void)?
+    var onSelectCandidate: ((Int) -> Void)?
+    var onCursorMove: ((Int) -> Void)?
+
+    final class Coordinator {
+        var assetResolver: (String) -> URL? = { _ in nil }
+        var onKeyAction: ((KeyAction) -> Void)?
+        var onSelectCandidate: ((Int) -> Void)?
+        var onCursorMove: ((Int) -> Void)?
+        var lastPreedit: String = ""
+        var lastCandidates: [CandidateItem] = []
+        var lastIsChineseActive: Bool = true
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> FreeCanvasKeyboardView {
+        let coordinator = context.coordinator
+        coordinator.assetResolver = assetResolver
+        coordinator.onKeyAction = onKeyAction
+        coordinator.onSelectCandidate = onSelectCandidate
+        coordinator.onCursorMove = onCursorMove
+        coordinator.lastPreedit = preedit
+        coordinator.lastCandidates = candidates
+        coordinator.lastIsChineseActive = isChineseActive
+
+        let view = FreeCanvasKeyboardView(
+            preset: preset,
+            activeLayer: activeLayer,
+            isDarkAppearance: isDarkAppearance,
+            needsInputModeSwitchKey: false,
+            renderMode: renderMode,
+            assetResolver: { [weak coordinator] name in
+                coordinator?.assetResolver(name)
+            },
+            onKeyAction: { [weak coordinator] action in
+                coordinator?.onKeyAction?(action)
+            },
+            onSelectCandidate: { [weak coordinator] index in
+                coordinator?.onSelectCandidate?(index)
+            },
+            onCursorMove: { [weak coordinator] delta in
+                coordinator?.onCursorMove?(delta)
+            }
+        )
+        view.isShifted = isShifted
+        view.isCapsLocked = isCapsLocked
+        view.updateComposition(
+            preedit: preedit,
+            candidates: candidates,
+            isChineseActive: isChineseActive
+        )
+        return view
+    }
+
+    func updateUIView(_ uiView: FreeCanvasKeyboardView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.assetResolver = assetResolver
+        coordinator.onKeyAction = onKeyAction
+        coordinator.onSelectCandidate = onSelectCandidate
+        coordinator.onCursorMove = onCursorMove
+
+        if uiView.renderMode != renderMode {
+            uiView.renderMode = renderMode
+        }
+        if uiView.preset != preset {
+            uiView.preset = preset
+        }
+        if uiView.activeLayer != activeLayer {
+            uiView.activeLayer = activeLayer
+        }
+        if uiView.isDarkAppearance != isDarkAppearance {
+            uiView.isDarkAppearance = isDarkAppearance
+        }
+        if uiView.isShifted != isShifted {
+            uiView.isShifted = isShifted
+        }
+        if uiView.isCapsLocked != isCapsLocked {
+            uiView.isCapsLocked = isCapsLocked
+        }
+        if coordinator.lastPreedit != preedit
+            || coordinator.lastCandidates != candidates
+            || coordinator.lastIsChineseActive != isChineseActive {
+            coordinator.lastPreedit = preedit
+            coordinator.lastCandidates = candidates
+            coordinator.lastIsChineseActive = isChineseActive
+            uiView.updateComposition(
+                preedit: preedit,
+                candidates: candidates,
+                isChineseActive: isChineseActive
+            )
+        }
+    }
+}

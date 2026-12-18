@@ -1,0 +1,710 @@
+import InputEngine
+import KeyboardCore
+import KeyboardRenderer
+import SwiftUI
+import UIKit
+
+/// Ephemeral in-editor typing session backed by a temporary `RimeInputEngine` that never touches extension `userdb`.
+@MainActor
+@Observable
+final class LiveTestSession {
+    var text: String = ""
+    var cursorOffset: Int = 0
+    var preedit: String = ""
+    var candidates: [CandidateItem] = []
+    var isChineseActive: Bool = true
+    var isShifted: Bool = false
+    var isCapsLocked: Bool = false
+    var statusText: String = "未启动"
+
+    private var engine: RimeInputEngine?
+    private var coordinator: InputCoordinator?
+    private var isEngineReady = false
+    private var warmupFailed = false
+    private var pendingActions: [KeyAction] = []
+    private var warmupTask: Task<Void, Never>?
+    private var lastShiftTapTime: TimeInterval = 0
+    private nonisolated let tempUserDataDir: URL
+
+    init() {
+        self.tempUserDataDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("freekey-editor-rime-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: tempUserDataDir)
+    }
+
+    func start() {
+        guard engine == nil, warmupTask == nil else { return }
+        guard let sharedDataDir = Bundle.main.builtInPlugInsURL?
+            .appendingPathComponent("FreeKeyExtension.appex/RimeData", isDirectory: true),
+              FileManager.default.fileExists(atPath: sharedDataDir.appendingPathComponent("default.yaml").path) else {
+            warmupFailed = true
+            statusText = "未找到内置拼音词库，当前为直输模式"
+            return
+        }
+
+        statusText = "正在加载拼音引擎…"
+        let config = RimeEngineConfiguration(
+            sharedDataDir: sharedDataDir,
+            userDataDir: tempUserDataDir,
+            schemaId: "freekey_pinyin",
+            isEphemeral: true
+        )
+        let newEngine = RimeInputEngine(configuration: config)
+        let newCoordinator = InputCoordinator(engine: newEngine)
+        newCoordinator.isChineseActive = isChineseActive
+        engine = newEngine
+        coordinator = newCoordinator
+
+        warmupTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await newEngine.prepareIfNeeded()
+                guard !Task.isCancelled else { return }
+                self.isEngineReady = true
+                self.statusText = "临时拼音引擎已就绪（不影响系统词库）"
+                self.drainPendingActions()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.warmupFailed = true
+                self.statusText = "拼音引擎加载失败，当前为直输模式"
+                self.drainPendingActionsAsDirectFallback()
+            }
+            self.warmupTask = nil
+        }
+    }
+
+    func stop() {
+        warmupTask?.cancel()
+        warmupTask = nil
+        coordinator?.clearComposition()
+        preedit = ""
+        candidates = []
+        pendingActions.removeAll()
+        isEngineReady = false
+        warmupFailed = false
+        coordinator = nil
+        engine = nil
+        statusText = "未启动"
+    }
+
+    func clearText() {
+        coordinator?.clearComposition()
+        text = ""
+        cursorOffset = 0
+        preedit = ""
+        candidates = []
+        pendingActions.removeAll()
+    }
+
+    func handleKeyAction(
+        _ action: KeyAction,
+        onSwitchLayer: (LayerId) -> Void,
+        onDismiss: () -> Void
+    ) {
+        switch action {
+        case .switchLayer(let layer):
+            onSwitchLayer(layer)
+        case .dismissKeyboard:
+            onDismiss()
+        case .nextKeyboard, .switchPreset:
+            break
+        case .shift:
+            handleShiftTap()
+        case .moveCursor(let delta):
+            moveCursor(delta: delta)
+        case .pasteClipboard:
+            if let pasted = UIPasteboard.general.string, !pasted.isEmpty {
+                forwardToEngineOrQueue(.insertText(pasted))
+            }
+        case .toggleLanguage:
+            if isEngineReady, let coordinator {
+                apply(coordinator.handle(.toggleLanguage))
+            } else {
+                isChineseActive.toggle()
+                if !warmupFailed {
+                    pendingActions.append(.toggleLanguage)
+                }
+            }
+        case .character(let value):
+            let shouldUppercase = (isShifted || isCapsLocked)
+                && value.count == 1
+                && (value.first?.isASCII == true)
+                && (value.first?.isLetter == true)
+            if shouldUppercase {
+                if isShifted && !isCapsLocked {
+                    isShifted = false
+                }
+                forwardToEngineOrQueue(.insertText(value.uppercased()))
+            } else {
+                forwardToEngineOrQueue(.character(value))
+            }
+        case .insertText, .backspace, .space, .enter:
+            forwardToEngineOrQueue(action)
+        }
+    }
+
+    func selectCandidate(at index: Int) {
+        guard isEngineReady, let coordinator else { return }
+        apply(coordinator.selectCandidate(at: index))
+    }
+
+    func moveCursor(delta: Int) {
+        cursorOffset = max(0, min(text.count, cursorOffset + delta))
+    }
+
+    private func handleShiftTap() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastShiftTapTime < 0.35 {
+            isCapsLocked.toggle()
+            isShifted = isCapsLocked
+            lastShiftTapTime = 0
+        } else if isCapsLocked {
+            isCapsLocked = false
+            isShifted = false
+            lastShiftTapTime = now
+        } else {
+            isShifted.toggle()
+            lastShiftTapTime = now
+        }
+    }
+
+    private func forwardToEngineOrQueue(_ action: KeyAction) {
+        if isEngineReady, let coordinator {
+            apply(coordinator.handle(action))
+            return
+        }
+        if warmupFailed || (pendingActions.isEmpty && !isChineseActive) {
+            applyDirectFallback(for: action)
+            return
+        }
+        pendingActions.append(action)
+    }
+
+    private func drainPendingActions() {
+        guard let coordinator else { return }
+        let queued = pendingActions
+        pendingActions.removeAll()
+        for action in queued {
+            apply(coordinator.handle(action))
+        }
+    }
+
+    private func drainPendingActionsAsDirectFallback() {
+        let queued = pendingActions
+        pendingActions.removeAll()
+        for action in queued {
+            applyDirectFallback(for: action)
+        }
+    }
+
+    private func applyDirectFallback(for action: KeyAction) {
+        switch action {
+        case .character(let value), .insertText(let value):
+            insertAtCursor(value)
+        case .space:
+            insertAtCursor(" ")
+        case .enter:
+            insertAtCursor("\n")
+        case .backspace:
+            deleteBeforeCursor(count: 1)
+        default:
+            break
+        }
+    }
+
+    private func apply(_ output: CoordinatorOutput) {
+        if output.deleteBackwardCount > 0 {
+            deleteBeforeCursor(count: output.deleteBackwardCount)
+        }
+        if let inserted = output.textToInsert, !inserted.isEmpty {
+            insertAtCursor(inserted)
+        }
+        preedit = output.preedit
+        candidates = output.candidates
+        isChineseActive = output.isChineseActive
+    }
+
+    private func insertAtCursor(_ value: String) {
+        let clamped = max(0, min(text.count, cursorOffset))
+        let index = text.index(text.startIndex, offsetBy: clamped)
+        text.insert(contentsOf: value, at: index)
+        cursorOffset = clamped + value.count
+    }
+
+    private func deleteBeforeCursor(count: Int) {
+        guard count > 0, cursorOffset > 0 else { return }
+        let endOffset = max(0, min(text.count, cursorOffset))
+        let startOffset = max(0, endOffset - count)
+        let start = text.index(text.startIndex, offsetBy: startOffset)
+        let end = text.index(text.startIndex, offsetBy: endOffset)
+        text.removeSubrange(start..<end)
+        cursorOffset = startOffset
+    }
+}
+
+/// Complete WYSIWYG free-canvas DIY editor with top toolbar, interactive/edit canvas, and 3-tab property drawer.
+struct FreeCanvasEditorView: View {
+    let store: PresetGalleryStore
+
+    @State private var viewModel: EditorViewModel
+    @State private var testSession = LiveTestSession()
+    @Environment(\.dismiss) private var dismiss
+
+    init(preset: KeyboardPreset, store: PresetGalleryStore) {
+        self.store = store
+        _viewModel = State(
+            initialValue: EditorViewModel(
+                preset: preset,
+                assetURLProvider: { [store] presetId, assetName in
+                    store.assetURL(presetId: presetId, assetName: assetName)
+                }
+            )
+        )
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            editorTopToolbar
+            Divider()
+
+            if viewModel.isTestMode {
+                liveTestHeader
+            }
+
+            canvasWorkspace
+                .frame(maxWidth: .infinity)
+                .background(Color(.systemGroupedBackground))
+
+            if !viewModel.isTestMode {
+                Divider()
+                inspectorDrawer
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(.systemGroupedBackground))
+            } else {
+                Spacer(minLength: 0)
+                    .background(Color(.systemGroupedBackground))
+            }
+        }
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .onChange(of: viewModel.isTestMode) { _, enteringTest in
+            if enteringTest {
+                viewModel.endKeyTransform()
+                viewModel.endBatchEdit()
+                testSession.start()
+            } else {
+                testSession.stop()
+            }
+        }
+        .onDisappear {
+            testSession.stop()
+        }
+        .alert(
+            "提示",
+            isPresented: Binding(
+                get: { viewModel.errorMessage != nil },
+                set: { presented in
+                    if !presented { viewModel.errorMessage = nil }
+                }
+            )
+        ) {
+            Button("确定", role: .cancel) {
+                viewModel.errorMessage = nil
+            }
+        } message: {
+            Text(viewModel.errorMessage ?? "")
+        }
+    }
+
+    // MARK: - Top Toolbar
+
+    private var editorTopToolbar: some View {
+        HStack(spacing: 8) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 32, height: 32)
+            }
+            .accessibilityLabel("返回")
+
+            Button {
+                viewModel.undo()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .frame(width: 30, height: 32)
+            }
+            .disabled(!viewModel.canUndo || viewModel.isTestMode)
+            .accessibilityLabel("撤销")
+
+            Button {
+                viewModel.redo()
+            } label: {
+                Image(systemName: "arrow.uturn.forward")
+                    .frame(width: 30, height: 32)
+            }
+            .disabled(!viewModel.canRedo || viewModel.isTestMode)
+            .accessibilityLabel("重做")
+
+            Button {
+                viewModel.magneticSnapEnabled.toggle()
+            } label: {
+                Image(systemName: viewModel.magneticSnapEnabled ? "magnet.fill" : "magnet")
+                    .foregroundStyle(viewModel.magneticSnapEnabled ? Color.cyan : Color.secondary)
+                    .frame(width: 30, height: 32)
+            }
+            .disabled(viewModel.isTestMode)
+            .accessibilityLabel(viewModel.magneticSnapEnabled ? "关闭磁吸" : "开启磁吸")
+
+            Spacer(minLength: 4)
+
+            Button {
+                viewModel.isTestMode.toggle()
+            } label: {
+                Label(
+                    viewModel.isTestMode ? "编辑" : "试打",
+                    systemImage: viewModel.isTestMode ? "pencil.and.ruler" : "keyboard"
+                )
+                .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .tint(viewModel.isTestMode ? .orange : .accentColor)
+            .controlSize(.small)
+
+            Button {
+                saveAndApply()
+            } label: {
+                Text("保存并应用")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color(.systemBackground))
+    }
+
+    // MARK: - Live Test Header
+
+    private var liveTestHeader: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("实时试打区")
+                    .font(.headline)
+                Spacer()
+                Button("清空", role: .destructive) {
+                    testSession.clearText()
+                }
+                .font(.caption)
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+
+            ScrollView {
+                Text(attributedTestBuffer)
+                    .font(.body)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
+            .frame(minHeight: 88, maxHeight: 140)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5)
+            }
+
+            HStack {
+                Text(testSession.statusText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(testSession.isChineseActive ? "中文" : "英文")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tint)
+            }
+        }
+        .padding(14)
+        .background(Color(.systemGroupedBackground))
+    }
+
+    private var attributedTestBuffer: AttributedString {
+        let clamped = max(0, min(testSession.text.count, testSession.cursorOffset))
+        let splitIdx = testSession.text.index(testSession.text.startIndex, offsetBy: clamped)
+        let prefix = String(testSession.text[..<splitIdx])
+        let suffix = String(testSession.text[splitIdx...])
+
+        var result = AttributedString(prefix)
+        var cursor = AttributedString("▏")
+        cursor.foregroundColor = .accentColor
+        result.append(cursor)
+        result.append(AttributedString(suffix))
+        if testSession.text.isEmpty {
+            var hint = AttributedString(" 点击下方键盘试打中文拼音或测试手势…")
+            hint.foregroundColor = .secondary
+            result.append(hint)
+        }
+        return result
+    }
+
+    // MARK: - WYSIWYG Canvas Workspace
+
+    private var canvasWorkspace: some View {
+        let topBarHeight = CGFloat(viewModel.draft.canvas.topBarHeight)
+        let keyAreaHeight = CGFloat(
+            viewModel.isLandscapePreview
+                ? viewModel.draft.canvas.landscapeHeight
+                : viewModel.draft.canvas.portraitHeight
+        )
+        let virtualTotalHeight = topBarHeight + keyAreaHeight
+
+        return GeometryReader { proxy in
+            let containerWidth = max(300, proxy.size.width)
+            let virtualWidth: CGFloat = viewModel.isLandscapePreview
+                ? 680
+                : min(containerWidth - 16, 430)
+            let maxFitWidth = max(1, containerWidth - 16)
+            let scale = min(1.0, maxFitWidth / max(1, virtualWidth))
+            let scaledWidth = virtualWidth * scale
+            let scaledHeight = virtualTotalHeight * scale
+
+            ZStack {
+                ZStack(alignment: .topLeading) {
+                    KeyboardRendererRepresentable(
+                        preset: viewModel.draft,
+                        activeLayer: viewModel.activeLayer,
+                        isDarkAppearance: viewModel.isPreviewDark,
+                        renderMode: viewModel.isTestMode ? .interactive : .editorPreview,
+                        isShifted: viewModel.isTestMode ? testSession.isShifted : false,
+                        isCapsLocked: viewModel.isTestMode ? testSession.isCapsLocked : false,
+                        preedit: viewModel.isTestMode ? testSession.preedit : "",
+                        candidates: viewModel.isTestMode ? testSession.candidates : [],
+                        isChineseActive: viewModel.isTestMode ? testSession.isChineseActive : true,
+                        assetResolver: { assetName in
+                            viewModel.assetURL(for: assetName)
+                        },
+                        onKeyAction: { action in
+                            testSession.handleKeyAction(
+                                action,
+                                onSwitchLayer: { viewModel.selectLayer($0) },
+                                onDismiss: { viewModel.isTestMode = false }
+                            )
+                        },
+                        onSelectCandidate: { index in
+                            testSession.selectCandidate(at: index)
+                        },
+                        onCursorMove: { delta in
+                            testSession.moveCursor(delta: delta)
+                        }
+                    )
+                    .frame(width: virtualWidth, height: virtualTotalHeight)
+
+                    if !viewModel.isTestMode {
+                        CanvasEditOverlay(
+                            viewModel: viewModel,
+                            canvasSize: CGSize(width: virtualWidth, height: keyAreaHeight)
+                        )
+                        .frame(width: virtualWidth, height: keyAreaHeight)
+                        .offset(y: topBarHeight)
+                    }
+                }
+                .frame(width: virtualWidth, height: virtualTotalHeight)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+                }
+                .scaleEffect(scale)
+                .frame(width: scaledWidth, height: scaledHeight)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(height: canvasWorkspaceHeight(for: virtualTotalHeight))
+    }
+
+    private func canvasWorkspaceHeight(for virtualTotalHeight: CGFloat) -> CGFloat {
+        if viewModel.isLandscapePreview {
+            return max(170, min(virtualTotalHeight * 0.75 + 24, 240))
+        }
+        return virtualTotalHeight + 20
+    }
+
+    // MARK: - Bottom Inspector Drawer
+
+    private var inspectorDrawer: some View {
+        VStack(spacing: 0) {
+            Picker("属性面板", selection: $viewModel.inspectorTab) {
+                ForEach(EditorInspectorTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+
+            ScrollView {
+                switch viewModel.inspectorTab {
+                case .key:
+                    KeyInspectorPanel(viewModel: viewModel)
+                case .skin:
+                    SkinInspectorPanel(viewModel: viewModel)
+                case .canvas:
+                    CanvasInspectorPanel(viewModel: viewModel)
+                }
+            }
+        }
+    }
+
+    // MARK: - Save & Apply
+
+    private func saveAndApply() {
+        viewModel.endKeyTransform()
+        viewModel.endBatchEdit()
+        let assets = viewModel.assetsToPersist()
+        var finalPreset = viewModel.draft
+        finalPreset.updatedAt = Date()
+        store.saveAndSync(finalPreset, assets: assets)
+        if let err = store.lastErrorMessage {
+            viewModel.errorMessage = err
+            return
+        }
+        store.apply(id: finalPreset.id)
+        if let err = store.lastErrorMessage {
+            viewModel.errorMessage = err
+            return
+        }
+        dismiss()
+    }
+}
+
+/// Transparent gesture layer above `keyAreaFrame` providing tap-to-select, drag-to-move,
+/// 8-handle resize, cyan alignment guides, and orange overlap outlines.
+private struct CanvasEditOverlay: View {
+    @Bindable var viewModel: EditorViewModel
+    let canvasSize: CGSize
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(
+                    SpatialTapGesture()
+                        .onEnded { value in
+                            viewModel.selectKey(at: value.location, in: canvasSize)
+                        }
+                )
+
+            // Alignment guide lines (cyan).
+            ForEach(Array(viewModel.alignmentGuides.enumerated()), id: \.offset) { _, guide in
+                switch guide.axis {
+                case .vertical:
+                    Path { path in
+                        let x = CGFloat(guide.position) * canvasSize.width
+                        path.move(to: CGPoint(x: x, y: 0))
+                        path.addLine(to: CGPoint(x: x, y: canvasSize.height))
+                    }
+                    .stroke(Color.cyan, lineWidth: 1.2)
+                    .allowsHitTesting(false)
+                case .horizontal:
+                    Path { path in
+                        let y = CGFloat(guide.position) * canvasSize.height
+                        path.move(to: CGPoint(x: 0, y: y))
+                        path.addLine(to: CGPoint(x: canvasSize.width, y: y))
+                    }
+                    .stroke(Color.cyan, lineWidth: 1.2)
+                    .allowsHitTesting(false)
+                }
+            }
+
+            // Overlap warning outlines (orange).
+            ForEach(viewModel.currentLayerKeys.filter { viewModel.overlappingKeyIDs.contains($0.id) }) { key in
+                let rect = denormalizedRect(key.frame)
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color.orange, lineWidth: 2)
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+                    .allowsHitTesting(false)
+            }
+
+            // Selection box + drag body + 8 resize handles.
+            if let selected = viewModel.selectedKey {
+                let rect = denormalizedRect(selected.frame)
+                let borderColor: Color = viewModel.overlappingKeyIDs.isEmpty ? .cyan : .orange
+
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color.cyan.opacity(0.08))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(borderColor, lineWidth: 2)
+                    }
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { value in
+                                viewModel.beginKeyTransform()
+                                viewModel.moveSelectedKey(translation: value.translation, canvasSize: canvasSize)
+                            }
+                            .onEnded { _ in
+                                viewModel.endKeyTransform()
+                            }
+                    )
+
+                ForEach(ResizeHandle.allCases, id: \.self) { handle in
+                    let point = handlePosition(handle, in: rect)
+                    Circle()
+                        .fill(Color.white)
+                        .overlay {
+                            Circle().stroke(borderColor, lineWidth: 1.5)
+                        }
+                        .frame(width: 10, height: 10)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                        .position(point)
+                        .highPriorityGesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { value in
+                                    viewModel.beginKeyTransform()
+                                    viewModel.resizeSelectedKey(
+                                        handle: handle,
+                                        translation: value.translation,
+                                        canvasSize: canvasSize
+                                    )
+                                }
+                                .onEnded { _ in
+                                    viewModel.endKeyTransform()
+                                }
+                        )
+                }
+            }
+        }
+    }
+
+    private func denormalizedRect(_ frame: NormalizedRect) -> CGRect {
+        CGRect(
+            x: CGFloat(frame.x) * canvasSize.width,
+            y: CGFloat(frame.y) * canvasSize.height,
+            width: CGFloat(frame.width) * canvasSize.width,
+            height: CGFloat(frame.height) * canvasSize.height
+        )
+    }
+
+    private func handlePosition(_ handle: ResizeHandle, in rect: CGRect) -> CGPoint {
+        switch handle {
+        case .topLeft: return CGPoint(x: rect.minX, y: rect.minY)
+        case .top: return CGPoint(x: rect.midX, y: rect.minY)
+        case .topRight: return CGPoint(x: rect.maxX, y: rect.minY)
+        case .left: return CGPoint(x: rect.minX, y: rect.midY)
+        case .right: return CGPoint(x: rect.maxX, y: rect.midY)
+        case .bottomLeft: return CGPoint(x: rect.minX, y: rect.maxY)
+        case .bottom: return CGPoint(x: rect.midX, y: rect.maxY)
+        case .bottomRight: return CGPoint(x: rect.maxX, y: rect.maxY)
+        }
+    }
+}

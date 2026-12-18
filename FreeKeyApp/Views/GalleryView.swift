@@ -119,7 +119,7 @@ struct GalleryView: View {
                 }
             }
             .navigationDestination(item: $editingPreset) { preset in
-                PresetEditorPlaceholderView(preset: preset, store: store)
+                FreeCanvasEditorView(preset: preset, store: store)
             }
             .alert(
                 activeAlert?.title ?? "",
@@ -378,79 +378,6 @@ private struct KBPackTransferable: Transferable {
         FileRepresentation(exportedContentType: .kbpack) { item in
             let url = try await item.store.exportKBPack(id: item.presetId)
             return SentTransferredFile(url)
-        }
-    }
-}
-
-private struct PresetEditorPlaceholderView: View {
-    let preset: KeyboardPreset
-    let store: PresetGalleryStore
-
-    @State private var nameDraft: String
-    @Environment(\.dismiss) private var dismiss
-
-    init(preset: KeyboardPreset, store: PresetGalleryStore) {
-        self.preset = preset
-        self.store = store
-        _nameDraft = State(initialValue: preset.name)
-    }
-
-    var body: some View {
-        Form {
-            Section("方案名称") {
-                TextField("输入方案名称", text: $nameDraft)
-            }
-
-            Section("当前参数摘要") {
-                LabeledContent("主键数量", value: "\(preset.layers[.main]?.keys.count ?? 0)")
-                LabeledContent("竖屏高度", value: "\(Int(preset.canvas.portraitHeight)) pt")
-                LabeledContent("吸附容差", value: "\(Int(preset.canvas.snapGapRadius)) pt")
-            }
-
-            Section {
-                Text("自由画布可视化编辑器（拖拽键位、缩放大小、换肤与工具栏配置）将在下一步接入。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .navigationTitle("编辑方案")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("保存") {
-                    var updated = preset
-                    updated.name = nameDraft
-                    store.saveAndSync(updated)
-                    dismiss()
-                }
-            }
-        }
-    }
-}
-
-private extension Color {
-    static func fromHex(_ hex: String) -> Color {
-        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-        var value: UInt64 = 0
-        guard Scanner(string: cleaned).scanHexInt64(&value) else {
-            return .gray
-        }
-        switch cleaned.count {
-        case 6:
-            return Color(
-                red: Double((value >> 16) & 0xFF) / 255.0,
-                green: Double((value >> 8) & 0xFF) / 255.0,
-                blue: Double(value & 0xFF) / 255.0
-            )
-        case 8:
-            return Color(
-                red: Double((value >> 24) & 0xFF) / 255.0,
-                green: Double((value >> 16) & 0xFF) / 255.0,
-                blue: Double((value >> 8) & 0xFF) / 255.0,
-                opacity: Double(value & 0xFF) / 255.0
-            )
-        default:
-            return .gray
         }
     }
 }
