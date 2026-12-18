@@ -4,12 +4,29 @@ import UniformTypeIdentifiers
 
 /// Main preset gallery listing starter templates, saved user presets, `.kbpack` sharing/import, and editor routing.
 struct GalleryView: View {
+    private enum GalleryAlert: Equatable {
+        case rename(KeyboardPreset)
+        case importSuccess(String)
+        case error(String)
+
+        var title: String {
+            switch self {
+            case .rename:
+                return "重命名方案"
+            case .importSuccess:
+                return "已导入方案"
+            case .error:
+                return "操作提示"
+            }
+        }
+    }
+
     @Bindable var store: PresetGalleryStore
 
     @State private var isShowingOnboarding = false
     @State private var isShowingFileImporter = false
     @State private var editingPreset: KeyboardPreset?
-    @State private var renamingPreset: KeyboardPreset?
+    @State private var activeAlert: GalleryAlert?
     @State private var renameDraft = ""
 
     var body: some View {
@@ -51,8 +68,8 @@ struct GalleryView: View {
                             onEdit: { editingPreset = preset },
                             onDuplicate: { _ = store.duplicate(id: preset.id) },
                             onRename: {
-                                renamingPreset = preset
                                 renameDraft = preset.name
+                                activeAlert = .rename(preset)
                             },
                             onDelete: { store.delete(id: preset.id) }
                         )
@@ -105,50 +122,82 @@ struct GalleryView: View {
                 PresetEditorPlaceholderView(preset: preset, store: store)
             }
             .alert(
-                "重命名方案",
+                activeAlert?.title ?? "",
                 isPresented: Binding(
-                    get: { renamingPreset != nil },
-                    set: { if !$0 { renamingPreset = nil } }
-                )
-            ) {
-                TextField("方案名称", text: $renameDraft)
-                Button("取消", role: .cancel) {
-                    renamingPreset = nil
-                }
-                Button("保存") {
-                    if let target = renamingPreset {
-                        store.rename(id: target.id, to: renameDraft)
+                    get: { activeAlert != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            clearActiveAlert()
+                        }
                     }
-                    renamingPreset = nil
+                ),
+                presenting: activeAlert
+            ) { alert in
+                switch alert {
+                case let .rename(preset):
+                    TextField("方案名称", text: $renameDraft)
+                    Button("取消", role: .cancel) {
+                        clearActiveAlert()
+                    }
+                    Button("保存") {
+                        store.rename(id: preset.id, to: renameDraft)
+                        clearActiveAlert()
+                    }
+                case .importSuccess:
+                    Button("好的", role: .cancel) {
+                        clearActiveAlert()
+                    }
+                case .error:
+                    Button("确定", role: .cancel) {
+                        clearActiveAlert()
+                    }
+                }
+            } message: { alert in
+                switch alert {
+                case .rename:
+                    EmptyView()
+                case let .importSuccess(name):
+                    Text("已将「\(name)」保存为新方案，当前键盘方案保持不变。")
+                case let .error(message):
+                    Text(message)
                 }
             }
-            .alert(
-                "已导入方案",
-                isPresented: Binding(
-                    get: { store.lastImportedPresetName != nil },
-                    set: { if !$0 { store.lastImportedPresetName = nil } }
-                )
-            ) {
-                Button("好的", role: .cancel) {
-                    store.lastImportedPresetName = nil
-                }
-            } message: {
-                Text("已将「\(store.lastImportedPresetName ?? "")」保存为新方案，当前键盘方案保持不变。")
+            .onAppear {
+                syncStoreAlerts()
             }
-            .alert(
-                "操作提示",
-                isPresented: Binding(
-                    get: { store.lastErrorMessage != nil },
-                    set: { if !$0 { store.lastErrorMessage = nil } }
-                )
-            ) {
-                Button("确定", role: .cancel) {
-                    store.lastErrorMessage = nil
-                }
-            } message: {
-                Text(store.lastErrorMessage ?? "")
+            .onChange(of: store.lastImportedPresetName) { _, newValue in
+                guard let name = newValue else { return }
+                isShowingOnboarding = false
+                activeAlert = .importSuccess(name)
+            }
+            .onChange(of: store.lastErrorMessage) { _, newValue in
+                guard let message = newValue else { return }
+                isShowingOnboarding = false
+                activeAlert = .error(message)
             }
         }
+    }
+
+    private func syncStoreAlerts() {
+        if let message = store.lastErrorMessage {
+            isShowingOnboarding = false
+            activeAlert = .error(message)
+        } else if let name = store.lastImportedPresetName {
+            isShowingOnboarding = false
+            activeAlert = .importSuccess(name)
+        }
+    }
+
+    private func clearActiveAlert() {
+        switch activeAlert {
+        case .importSuccess:
+            store.lastImportedPresetName = nil
+        case .error:
+            store.lastErrorMessage = nil
+        case .rename, .none:
+            break
+        }
+        activeAlert = nil
     }
 }
 
