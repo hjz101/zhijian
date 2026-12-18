@@ -8,10 +8,31 @@ import UIKit
 /// Memory-bounded background image loader using ImageIO downsampling and optional Gaussian blur.
 /// Keeps decoded pixel buffers sized to the keyboard viewport to stay safely inside iOS extension limits.
 public final class BackgroundImageCache: @unchecked Sendable {
-    public static let shared = BackgroundImageCache()
+    private static let sharedLock = NSLock()
+    private nonisolated(unsafe) static var sharedInstance: BackgroundImageCache?
+
+    public static var shared: BackgroundImageCache {
+        sharedLock.lock()
+        defer { sharedLock.unlock() }
+        if let existing = sharedInstance {
+            return existing
+        }
+        let created = BackgroundImageCache()
+        sharedInstance = created
+        return created
+    }
+
+    /// Purges the shared cache only if it was already initialized, avoiding allocation during memory warnings.
+    public static func purgeIfInitialized() {
+        sharedLock.lock()
+        let existing = sharedInstance
+        sharedLock.unlock()
+        existing?.purge()
+    }
 
     private let cache = NSCache<NSString, UIImage>()
-    private let ciContext = CIContext(options: [.cacheIntermediates: false])
+    private let contextLock = NSLock()
+    private var ciContext: CIContext?
 
     public init(totalCostLimitBytes: Int = 16 * 1024 * 1024, countLimit: Int = 4) {
         cache.totalCostLimit = max(1, totalCostLimitBytes)
@@ -68,9 +89,12 @@ public final class BackgroundImageCache: @unchecked Sendable {
         return image
     }
 
-    /// Drops all cached decoded background images (invoke on memory warning).
+    /// Drops all cached decoded background images and releases any lazily created `CIContext`.
     public func purge() {
         cache.removeAllObjects()
+        contextLock.lock()
+        ciContext = nil
+        contextLock.unlock()
     }
 
     private func applyGaussianBlur(to cgImage: CGImage, radius: Double) -> CGImage? {
@@ -79,7 +103,18 @@ public final class BackgroundImageCache: @unchecked Sendable {
         filter.setValue(input.clampedToExtent(), forKey: kCIInputImageKey)
         filter.setValue(radius, forKey: kCIInputRadiusKey)
         guard let output = filter.outputImage?.cropped(to: input.extent) else { return nil }
-        return ciContext.createCGImage(output, from: input.extent)
+        return obtainCIContext().createCGImage(output, from: input.extent)
+    }
+
+    private func obtainCIContext() -> CIContext {
+        contextLock.lock()
+        defer { contextLock.unlock() }
+        if let existing = ciContext {
+            return existing
+        }
+        let created = CIContext(options: [.cacheIntermediates: false])
+        ciContext = created
+        return created
     }
 
     private static func fileSignature(for url: URL) -> String {

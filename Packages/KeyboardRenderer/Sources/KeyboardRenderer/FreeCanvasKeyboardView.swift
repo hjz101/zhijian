@@ -273,7 +273,7 @@ public final class FreeCanvasKeyboardView: UIView {
     }
 
     public func handleMemoryWarning() {
-        BackgroundImageCache.shared.purge()
+        BackgroundImageCache.purgeIfInitialized()
     }
 
     public override func willMove(toWindow newWindow: UIWindow?) {
@@ -383,13 +383,13 @@ public final class FreeCanvasKeyboardView: UIView {
         canvasContainerView.clipsToBounds = false
         addSubview(canvasContainerView)
 
-        addSubview(keyPreviewPopup)
-
         topBarView.onAction = { [weak self] action in
             self?.emitKeyAction(action)
         }
         topBarView.onSelectCandidate = onSelectCandidate
         addSubview(topBarView)
+
+        addSubview(keyPreviewPopup)
 
         presetSwitcherOverlay.onSelectPreset = { [weak self] id in
             self?.onSelectPreset?(id)
@@ -646,10 +646,15 @@ public final class FreeCanvasKeyboardView: UIView {
                     guard let self else { return }
                     let events = self.touchTracker.handleLongPressTick(id: touchID)
                     self.handleTouchEvents(events)
+                    guard !events.isEmpty, self.touchTracker.key(for: touchID) != nil else { return }
                     let repeatTimer = Timer(timeInterval: 0.09, repeats: true) { [weak self] _ in
                         MainActor.assumeIsolated {
                             guard let self else { return }
                             let repeatEvents = self.touchTracker.handleLongPressTick(id: touchID)
+                            guard !repeatEvents.isEmpty else {
+                                self.timerBag.invalidate(for: touchID)
+                                return
+                            }
                             self.handleTouchEvents(repeatEvents)
                         }
                     }
