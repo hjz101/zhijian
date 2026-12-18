@@ -1,0 +1,127 @@
+import Foundation
+import InputEngine
+import KeyboardCore
+import KeyboardRenderer
+import UIKit
+import XCTest
+
+final class ExtensionIntegrationTests: XCTestCase {
+    @MainActor
+    func testStandard26KeyFirstFrameLayoutUnder100ms() {
+        let preset = StarterTemplates.standard26Key()
+        let start = CFAbsoluteTimeGetCurrent()
+
+        let keyboardView = FreeCanvasKeyboardView(
+            preset: preset,
+            activeLayer: .main,
+            isDarkAppearance: false,
+            needsInputModeSwitchKey: true,
+            renderMode: .interactive
+        )
+        let totalHeight = CGFloat(preset.canvas.topBarHeight + preset.canvas.portraitHeight)
+        keyboardView.frame = CGRect(x: 0, y: 0, width: 393, height: totalHeight)
+        keyboardView.layoutIfNeeded()
+
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        print("FreeCanvasKeyboardView first-frame instantiate+layout: \(String(format: "%.2f", elapsedMs)) ms")
+        XCTAssertLessThan(
+            elapsedMs,
+            100.0,
+            "Expected first-frame instantiate+layout < 100 ms, took \(elapsedMs) ms"
+        )
+        XCTAssertGreaterThan(keyboardView.keyAreaFrame.height, 0)
+        XCTAssertEqual(keyboardView.topBarView.frame.height, CGFloat(preset.canvas.topBarHeight), accuracy: 0.5)
+    }
+
+    @MainActor
+    func testFallbackGlobeAppearsOnlyWhenMainLayerLacksNextKeyboardKey() throws {
+        var preset = StarterTemplates.standard26Key()
+        let withGlobeView = FreeCanvasKeyboardView(
+            preset: preset,
+            activeLayer: .main,
+            needsInputModeSwitchKey: true,
+            renderMode: .interactive
+        )
+        withGlobeView.frame = CGRect(x: 0, y: 0, width: 393, height: 284)
+        withGlobeView.layoutIfNeeded()
+
+        let hiddenGlobe = try XCTUnwrap(
+            withGlobeView.topBarView.subviews.first { $0.accessibilityLabel == "切换输入法" }
+        )
+        XCTAssertTrue(hiddenGlobe.isHidden, "Fallback globe must stay hidden when layer already has .nextKeyboard")
+
+        preset.layers[.main]?.keys.removeAll { $0.primaryAction == .nextKeyboard }
+        let withoutGlobeView = FreeCanvasKeyboardView(
+            preset: preset,
+            activeLayer: .main,
+            needsInputModeSwitchKey: true,
+            renderMode: .interactive
+        )
+        withoutGlobeView.frame = CGRect(x: 0, y: 0, width: 393, height: 284)
+        withoutGlobeView.layoutIfNeeded()
+
+        let visibleGlobe = try XCTUnwrap(
+            withoutGlobeView.topBarView.subviews.first { $0.accessibilityLabel == "切换输入法" }
+        )
+        XCTAssertFalse(
+            visibleGlobe.isHidden,
+            "Fallback globe must appear when needsInputModeSwitchKey == true and layer lacks .nextKeyboard"
+        )
+    }
+
+    func testBundledExtensionRimeDataLoadsAndTypesNihao() async throws {
+        let plugInsURL = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
+        let appexURL = plugInsURL.appendingPathComponent("FreeKeyExtension.appex", isDirectory: true)
+        let rimeDataURL = appexURL.appendingPathComponent("RimeData", isDirectory: true)
+        let fm = FileManager.default
+
+        XCTAssertTrue(
+            fm.fileExists(atPath: rimeDataURL.appendingPathComponent("default.yaml").path),
+            "Missing default.yaml in \(rimeDataURL.path)"
+        )
+        XCTAssertTrue(
+            fm.fileExists(atPath: rimeDataURL.appendingPathComponent("freekey_pinyin.schema.yaml").path),
+            "Missing freekey_pinyin.schema.yaml in \(rimeDataURL.path)"
+        )
+        XCTAssertTrue(
+            fm.fileExists(atPath: rimeDataURL.appendingPathComponent("freekey_pinyin.table.bin").path),
+            "Missing freekey_pinyin.table.bin in \(rimeDataURL.path)"
+        )
+        XCTAssertTrue(
+            fm.fileExists(atPath: rimeDataURL.appendingPathComponent("freekey_pinyin.prism.bin").path),
+            "Missing freekey_pinyin.prism.bin in \(rimeDataURL.path)"
+        )
+
+        // Confirm single embedded RimeDynamic.framework in host app (not duplicated in appex).
+        let hostFrameworkURL = Bundle.main.bundleURL.appendingPathComponent("Frameworks/RimeDynamic.framework")
+        let extensionFrameworkURL = appexURL.appendingPathComponent("Frameworks/RimeDynamic.framework")
+        XCTAssertTrue(fm.fileExists(atPath: hostFrameworkURL.path), "Expected host app to embed RimeDynamic.framework")
+        XCTAssertFalse(
+            fm.fileExists(atPath: extensionFrameworkURL.path),
+            "Extension must reuse host RimeDynamic.framework via rpath instead of embedding a second copy"
+        )
+
+        let config = RimeEngineConfiguration(
+            sharedDataDir: rimeDataURL,
+            userDataDir: fm.temporaryDirectory.appendingPathComponent("freekey-sim-unused-\(UUID().uuidString)"),
+            schemaId: "freekey_pinyin",
+            isEphemeral: true
+        )
+        let engine = RimeInputEngine(configuration: config)
+        try await engine.prepareIfNeeded()
+
+        var output = EngineOutput()
+        for ch in "nihao" {
+            output = engine.processKey(.ascii(ch))
+        }
+        XCTAssertFalse(output.preedit.isEmpty)
+        XCTAssertEqual(
+            output.candidates.first?.text,
+            "你好",
+            "Expected '你好' as top candidate for 'nihao', got: \(output.candidates.map(\.text))"
+        )
+        let committed = engine.selectCandidate(at: 0)
+        XCTAssertEqual(committed.committedText, "你好")
+        XCTAssertEqual(committed.preedit, "")
+    }
+}

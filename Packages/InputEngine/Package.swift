@@ -30,6 +30,11 @@ let package = Package(
             dependencies: [
                 .product(name: "KeyboardCore", package: "KeyboardCore"),
                 .product(name: "Rime", package: "librime-xcframework"),
+            ],
+            linkerSettings: [
+                // Xcode promotes shared SwiftPM products to dynamic frameworks in app-hosted test graphs;
+                // resolve librime symbols against the host app's RimeDynamic on iOS while macOS uses RimeStatic.
+                .linkedFramework("RimeDynamic", .when(platforms: [.iOS])),
             ]
         ),
         .executableTarget(
