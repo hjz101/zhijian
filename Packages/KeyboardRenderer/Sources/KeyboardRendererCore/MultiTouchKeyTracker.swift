@@ -1,0 +1,252 @@
+import CoreGraphics
+import Foundation
+import KeyboardCore
+
+/// Output event produced by `MultiTouchKeyTracker` from raw multi-touch updates.
+public enum TouchKeyEvent: Equatable, Sendable {
+    case action(KeyAction)
+    case cursorMove(delta: Int)
+    case previewChanged(keyID: UUID?, label: String?)
+}
+
+/// Pure-Swift multi-touch state machine supporting two-thumb roll-over,
+/// vertical swipe actions, spacebar long-press cursor drag, and backspace repeat.
+public final class MultiTouchKeyTracker {
+    private struct ActiveTouch {
+        let id: AnyHashable
+        let key: CanvasKeySpec
+        let startPoint: CGPoint
+        var lastPoint: CGPoint
+        var hasEmitted: Bool
+        var isCursorMode: Bool
+        var isRepeatingBackspace: Bool
+        var cursorAccumulatorX: CGFloat
+        var currentPreviewLabel: String?
+    }
+
+    public let swipeThresholdPt: CGFloat
+    public let cursorStepPt: CGFloat
+
+    private var activeTouches: [AnyHashable: ActiveTouch] = [:]
+    private var pressOrder: [AnyHashable] = []
+
+    public init(swipeThresholdPt: CGFloat = 22.0, cursorStepPt: CGFloat = 10.0) {
+        self.swipeThresholdPt = (swipeThresholdPt.isFinite && swipeThresholdPt > 0) ? swipeThresholdPt : 22.0
+        self.cursorStepPt = (cursorStepPt.isFinite && cursorStepPt > 0) ? cursorStepPt : 10.0
+    }
+
+    /// IDs of keys currently held down by at least one active touch.
+    public var pressedKeyIDs: Set<UUID> {
+        Set(activeTouches.values.map { $0.key.id })
+    }
+
+    /// Returns the key spec bound to an active touch, if any.
+    public func key(for id: AnyHashable) -> CanvasKeySpec? {
+        activeTouches[id]?.key
+    }
+
+    /// Returns `true` while the specified touch is actively dragging the text cursor.
+    public func isInCursorMode(id: AnyHashable) -> Bool {
+        activeTouches[id]?.isCursorMode ?? false
+    }
+
+    /// Registers a new touch down on the key canvas.
+    /// Any earlier uncommitted non-cursor touches are flushed immediately in press order
+    /// so rapid two-thumb roll-over never drops a keystroke.
+    public func touchBegan(
+        id: AnyHashable,
+        at point: CGPoint,
+        in canvasSize: CGSize,
+        keys: [CanvasKeySpec],
+        snapGapRadius: Double
+    ) -> [TouchKeyEvent] {
+        guard point.x.isFinite, point.y.isFinite else { return [] }
+
+        if activeTouches.removeValue(forKey: id) != nil {
+            pressOrder.removeAll { $0 == id }
+        }
+
+        guard let hitKey = HitTestEngine.hitKey(
+            at: point,
+            in: canvasSize,
+            keys: keys,
+            snapGapRadius: snapGapRadius
+        ) else {
+            return []
+        }
+
+        var events: [TouchKeyEvent] = []
+
+        for earlierID in pressOrder {
+            guard var earlier = activeTouches[earlierID],
+                  !earlier.hasEmitted,
+                  !earlier.isCursorMode else {
+                continue
+            }
+            let resolved = resolve(key: earlier.key, start: earlier.startPoint, end: earlier.lastPoint)
+            earlier.hasEmitted = true
+            activeTouches[earlierID] = earlier
+            events.append(.action(resolved.action))
+        }
+
+        let newTouch = ActiveTouch(
+            id: id,
+            key: hitKey,
+            startPoint: point,
+            lastPoint: point,
+            hasEmitted: false,
+            isCursorMode: false,
+            isRepeatingBackspace: false,
+            cursorAccumulatorX: 0,
+            currentPreviewLabel: hitKey.label
+        )
+        activeTouches[id] = newTouch
+        pressOrder.append(id)
+        events.append(.previewChanged(keyID: hitKey.id, label: hitKey.label))
+        return events
+    }
+
+    /// Updates touch location, emitting either cursor deltas (in cursor mode)
+    /// or updated swipe preview labels.
+    public func touchMoved(id: AnyHashable, to point: CGPoint) -> [TouchKeyEvent] {
+        guard point.x.isFinite, point.y.isFinite,
+              var touch = activeTouches[id] else {
+            return []
+        }
+
+        if touch.isCursorMode {
+            let deltaX = point.x - touch.lastPoint.x
+            touch.lastPoint = point
+            touch.cursorAccumulatorX += deltaX
+            let steps = Int(touch.cursorAccumulatorX / cursorStepPt)
+            if steps != 0 {
+                touch.cursorAccumulatorX -= CGFloat(steps) * cursorStepPt
+                activeTouches[id] = touch
+                return [.cursorMove(delta: steps)]
+            }
+            activeTouches[id] = touch
+            return []
+        }
+
+        touch.lastPoint = point
+        guard !touch.hasEmitted else {
+            activeTouches[id] = touch
+            return []
+        }
+
+        let resolved = resolve(key: touch.key, start: touch.startPoint, end: point)
+        if resolved.label != touch.currentPreviewLabel {
+            touch.currentPreviewLabel = resolved.label
+            activeTouches[id] = touch
+            return [.previewChanged(keyID: touch.key.id, label: resolved.label)]
+        }
+
+        activeTouches[id] = touch
+        return []
+    }
+
+    /// Handles a long-press timer tick for an active touch:
+    /// spacebar enters cursor drag mode, backspace repeats deletion,
+    /// and keys with `longPressAction` emit that action once.
+    public func handleLongPressTick(id: AnyHashable) -> [TouchKeyEvent] {
+        guard var touch = activeTouches[id], !touch.isCursorMode else {
+            return []
+        }
+
+        if touch.key.primaryAction == .backspace && (!touch.hasEmitted || touch.isRepeatingBackspace) {
+            touch.hasEmitted = true
+            touch.isRepeatingBackspace = true
+            activeTouches[id] = touch
+            return [.action(.backspace)]
+        }
+
+        guard !touch.hasEmitted else { return [] }
+
+        let distance = hypot(touch.lastPoint.x - touch.startPoint.x, touch.lastPoint.y - touch.startPoint.y)
+        guard distance < swipeThresholdPt else { return [] }
+
+        if touch.key.primaryAction == .space {
+            touch.isCursorMode = true
+            touch.hasEmitted = true
+            touch.cursorAccumulatorX = 0
+            touch.currentPreviewLabel = nil
+            activeTouches[id] = touch
+            return [.previewChanged(keyID: nil, label: nil)]
+        }
+
+        if let longPressAction = touch.key.longPressAction {
+            touch.hasEmitted = true
+            touch.currentPreviewLabel = nil
+            activeTouches[id] = touch
+            return [
+                .action(longPressAction),
+                .previewChanged(keyID: touch.key.id, label: nil),
+            ]
+        }
+
+        return []
+    }
+
+    /// Completes a touch, emitting its resolved tap/swipe action if it has not already fired.
+    public func touchEnded(id: AnyHashable, at point: CGPoint) -> [TouchKeyEvent] {
+        guard let touch = activeTouches.removeValue(forKey: id) else {
+            return []
+        }
+        pressOrder.removeAll { $0 == id }
+
+        var events: [TouchKeyEvent] = []
+        if touch.isCursorMode {
+            if point.x.isFinite {
+                let totalX = touch.cursorAccumulatorX + (point.x - touch.lastPoint.x)
+                let steps = Int(totalX / cursorStepPt)
+                if steps != 0 {
+                    events.append(.cursorMove(delta: steps))
+                }
+            }
+        } else if !touch.hasEmitted {
+            let endPoint = (point.x.isFinite && point.y.isFinite) ? point : touch.lastPoint
+            let resolved = resolve(key: touch.key, start: touch.startPoint, end: endPoint)
+            events.append(.action(resolved.action))
+        }
+
+        events.append(currentPreviewEvent())
+        return events
+    }
+
+    /// Cancels an active touch without emitting any key action.
+    public func touchCancelled(id: AnyHashable) -> [TouchKeyEvent] {
+        guard activeTouches.removeValue(forKey: id) != nil else {
+            return []
+        }
+        pressOrder.removeAll { $0 == id }
+        return [currentPreviewEvent()]
+    }
+
+    /// Clears all tracked touches without emitting actions.
+    public func reset() -> [TouchKeyEvent] {
+        guard !activeTouches.isEmpty else { return [] }
+        activeTouches.removeAll()
+        pressOrder.removeAll()
+        return [.previewChanged(keyID: nil, label: nil)]
+    }
+
+    private func resolve(key: CanvasKeySpec, start: CGPoint, end: CGPoint) -> (action: KeyAction, label: String) {
+        let dy = end.y - start.y
+        if dy <= -swipeThresholdPt, let swipeUpAction = key.swipeUpAction {
+            return (swipeUpAction, key.swipeUpLabel ?? key.label)
+        }
+        if dy >= swipeThresholdPt, let swipeDownAction = key.swipeDownAction {
+            return (swipeDownAction, key.swipeDownLabel ?? key.label)
+        }
+        return (key.primaryAction, key.label)
+    }
+
+    private func currentPreviewEvent() -> TouchKeyEvent {
+        for touchID in pressOrder.reversed() {
+            if let touch = activeTouches[touchID], !touch.hasEmitted, !touch.isCursorMode {
+                return .previewChanged(keyID: touch.key.id, label: touch.currentPreviewLabel)
+            }
+        }
+        return .previewChanged(keyID: nil, label: nil)
+    }
+}
