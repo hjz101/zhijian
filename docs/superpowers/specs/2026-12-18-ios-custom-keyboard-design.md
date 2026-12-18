@@ -77,9 +77,9 @@
 5. **系统合规与 App Store 审核**：
    - 当 `UIInputViewController.needsInputModeSwitchKey == true` 时，键盘必须提供可用的切换输入法入口（地球键）；若用户在自由画布中误删地球键，渲染层必须自动在顶栏兜底注入切换按钮，防止无法切出键盘导致拒审。
    - 密码框（`isSecureTextEntry == true`）由 iOS 系统自动切回原生键盘；邮箱/URL/ASCII 等 `keyboardType` 自动默认切至英文直输态。
-6. **开发环境与平台基线（架构师决策）**：
+6. **开发环境与平台基线**：
    - 本机工具链：Xcode 27.2 / Swift 6.4.2（Apple Silicon macOS）。
-   - 最低支持版本：**iOS 16.0+**（兼顾 `librime-xcframework` 的 iOS 15+ 要求与现代 SwiftUI `PhotosPicker`、`ShareLink`、`Transferable` 能力，同时简化编辑器实现）。
+   - 最低支持版本：**iOS 26.0+**（用户拍板；全面使用现代 Swift 6 / `@Observable` / SwiftUI 能力且零旧系统兼容负担，`librime-xcframework` 向下兼容 iOS 15+ 可无缝链接）。
    - 目标设备：首版以 iPhone 竖屏为主，支持横屏自适应缩放。
 
 ---
@@ -241,6 +241,7 @@ public protocol InputMethodEngine: AnyObject {
 - 键位编辑模型：**自由画布拼装**（任意拖放位置、缩放宽高、增删按键），而非死板行列网格。
 - 首版定制清单与分享策略：结构/手势 + 外观皮肤 + 本地方案包分享，不做账号和在线社区。
 - 技术架构选型：**方案一**（独立原生双层架构：共享 `KeyboardCore` + 单一 UIKit 渲染核复用进 SwiftUI 编辑器 + `librime-xcframework`）。
+- 最低系统版本：**iOS 26.0+**。
 
 ### 6.2 架构师替你拍板的默认项（请审阅，不满意可改）
 1. **4 条自由画布护栏默认开启**：归一化相对坐标、26 键模板起手、磁性对齐参考线（可一键关闭）、空隙最近邻热区吸附。
@@ -248,9 +249,8 @@ public protocol InputMethodEngine: AnyObject {
 3. **固定 56 pt 顶栏承载拼音预编辑 + 候选栏**：上 18 pt 固定显示拼音预编辑串（`preedit`），下 38 pt 切换工具栏/候选词，避免输入时键盘高度跳动引起宿主 App 抖动。
 4. **组词中 `.insertText` 自动先上屏首位候选词**：点击或上划自定义短语/固定符号时，先提交当前未完成拼音再插入字面文本，避免丢字；普通 `.character` 标点交由 `InputEngine` 适配中英文标点。
 5. **无「完全访问」下的多方案切换冲突规则**：扩展内切换存入扩展自有 `UserDefaults`，通过主 App 维护的 `applySequence` 单调版本号解决“主 App 新点应用”与“键盘内手动切换”的优先级，App Group 始终保持对扩展只读。
-6. **最低系统版本 iOS 16.0+**：兼顾 `librime-xcframework`（iOS 15+）与现代 SwiftUI 编辑器能力，减少老版本兼容代码。
-7. **地球键自动兜底机制**：用户若在画布删除切换输入法键，扩展在 `needsInputModeSwitchKey == true` 时自动于顶栏补位，避免 App Store 拒审。
-8. **`.kbpack` 离线包采用 ZIP 封装并做 5 MB 上限与路径穿越校验**，确保背景图随配置一并分享且无安全风险。
+6. **地球键自动兜底机制**：用户若在画布删除切换输入法键，扩展在 `needsInputModeSwitchKey == true` 时自动于顶栏补位，避免 App Store 拒审。
+7. **`.kbpack` 离线包采用 ZIP 封装并做 5 MB 上限与路径穿越校验**，确保背景图随配置一并分享且无安全风险。
 
 ### 6.3 留给实现者（Builder）自行决定的细节
 - 具体工程管理工具选择（直接维护 `.xcodeproj` 或用 XcodeGen 生成）。
