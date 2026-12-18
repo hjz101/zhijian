@@ -4,6 +4,14 @@ import KeyboardCore
 import KeyboardRenderer
 import UIKit
 
+private final class FeedbackInputView: UIInputView, UIInputViewAudioFeedback {
+    var isSoundEnabled = false
+
+    var enableInputClicksWhenVisible: Bool {
+        isSoundEnabled
+    }
+}
+
 /// System keyboard extension controller hosting `FreeCanvasKeyboardView` and `RimeInputEngine`.
 /// Reads the App Group preset library read-only and keeps `userdb` exclusively in the extension sandbox.
 final class KeyboardViewController: UIInputViewController {
@@ -22,6 +30,7 @@ final class KeyboardViewController: UIInputViewController {
     private var inputEngine: RimeInputEngine?
     private var inputCoordinator: InputCoordinator?
     private var isEngineReady = false
+    private var engineWarmupFailed = false
     private var desiredChineseActive = true
     private var lastIsAsciiContext: Bool?
     private var pendingKeyActions: [KeyAction] = []
@@ -31,6 +40,14 @@ final class KeyboardViewController: UIInputViewController {
     private var isCapsLocked = false
     private var lastShiftTapTime: TimeInterval = 0
     private var impactGenerator: UIImpactFeedbackGenerator?
+    private var impactStrength: FeedbackConfig.HapticStrength?
+    private weak var audioFeedbackView: FeedbackInputView?
+
+    override func loadView() {
+        let feedbackView = FeedbackInputView(frame: .zero, inputViewStyle: .keyboard)
+        inputView = feedbackView
+        audioFeedbackView = feedbackView
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -86,6 +103,7 @@ final class KeyboardViewController: UIInputViewController {
         heightConstraint = height
 
         syncInputContext()
+        syncFeedbackView()
         startEngineWarmupIfNeeded()
     }
 
@@ -96,6 +114,7 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView?.needsInputModeSwitchKey = needsInputModeSwitchKey
         updateHeightConstraint()
         syncInputContext()
+        syncFeedbackView()
     }
 
     override func viewWillLayoutSubviews() {
@@ -108,11 +127,13 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView?.isDarkAppearance = isDarkInterface
         keyboardView?.needsInputModeSwitchKey = needsInputModeSwitchKey
         syncInputContext()
+        syncFeedbackView()
     }
 
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         impactGenerator = nil
+        impactStrength = nil
         keyboardView?.handleMemoryWarning()
         inputEngine?.releaseTransientMemory()
     }
@@ -137,6 +158,8 @@ final class KeyboardViewController: UIInputViewController {
         )
         if resolution.updatedSeenSequence != lastSeen {
             defaults.set(Int(min(resolution.updatedSeenSequence, UInt64(Int.max))), forKey: Self.lastSeenApplySequenceKey)
+            // Clear any earlier extension-side override so the newly applied host preset stays active.
+            defaults.removeObject(forKey: Self.extensionSelectedPresetIDKey)
         }
         let preset = store.loadPreset(id: resolution.activeId) ?? StarterTemplates.standard26Key()
         return (preset, index.entries)
@@ -150,6 +173,7 @@ final class KeyboardViewController: UIInputViewController {
             currentPreset = resolved.preset
             keyboardView?.preset = resolved.preset
             updateHeightConstraint()
+            syncFeedbackView()
         }
     }
 
@@ -159,6 +183,7 @@ final class KeyboardViewController: UIInputViewController {
         currentPreset = loaded
         keyboardView?.preset = loaded
         updateHeightConstraint()
+        syncFeedbackView()
     }
 
     // MARK: - Engine Warmup & Event Queuing
@@ -193,6 +218,7 @@ final class KeyboardViewController: UIInputViewController {
                 self.drainPendingKeyActions()
             } catch {
                 guard !Task.isCancelled else { return }
+                self.engineWarmupFailed = true
                 self.drainPendingKeyActionsAsDirectInput()
             }
             self.engineWarmupTask = nil
@@ -227,7 +253,7 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - Key & Composition Handling
 
     private func handleKeyAction(_ action: KeyAction) {
-        triggerHapticIfAllowed()
+        triggerFeedbackIfAllowed()
 
         switch action {
         case .nextKeyboard:
@@ -290,7 +316,9 @@ final class KeyboardViewController: UIInputViewController {
             applyCoordinatorOutput(output)
         } else {
             desiredChineseActive.toggle()
-            pendingKeyActions.append(.toggleLanguage)
+            if !engineWarmupFailed {
+                pendingKeyActions.append(.toggleLanguage)
+            }
             keyboardView?.updateComposition(
                 preedit: "",
                 candidates: [],
@@ -322,7 +350,7 @@ final class KeyboardViewController: UIInputViewController {
             applyCoordinatorOutput(coordinator.handle(action))
             return
         }
-        if pendingKeyActions.isEmpty && (isCurrentKeyboardTypeAscii || !desiredChineseActive) {
+        if engineWarmupFailed || (pendingKeyActions.isEmpty && (isCurrentKeyboardTypeAscii || !desiredChineseActive)) {
             applyDirectFallback(for: action)
             return
         }
@@ -348,7 +376,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func handleSelectCandidate(at index: Int) {
         guard isEngineReady, let coordinator = inputCoordinator else { return }
-        triggerHapticIfAllowed()
+        triggerFeedbackIfAllowed()
         applyCoordinatorOutput(coordinator.selectCandidate(at: index))
     }
 
@@ -447,11 +475,37 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func triggerHapticIfAllowed() {
-        guard hasFullAccess else { return }
-        if impactGenerator == nil {
-            impactGenerator = UIImpactFeedbackGenerator(style: .light)
+    private func syncFeedbackView() {
+        audioFeedbackView?.isSoundEnabled = hasFullAccess && currentPreset.skin.feedback.soundEnabled
+    }
+
+    private func triggerFeedbackIfAllowed() {
+        guard hasFullAccess else {
+            impactGenerator = nil
+            impactStrength = nil
+            audioFeedbackView?.isSoundEnabled = false
+            return
         }
-        impactGenerator?.impactOccurred()
+        let feedback = currentPreset.skin.feedback
+        if feedback.hapticEnabled {
+            if impactGenerator == nil || impactStrength != feedback.hapticStrength {
+                let style: UIImpactFeedbackGenerator.FeedbackStyle = switch feedback.hapticStrength {
+                case .light: .light
+                case .medium: .medium
+                case .heavy: .heavy
+                }
+                impactGenerator = UIImpactFeedbackGenerator(style: style)
+                impactStrength = feedback.hapticStrength
+            }
+            impactGenerator?.impactOccurred()
+        } else {
+            impactGenerator = nil
+            impactStrength = nil
+        }
+        let soundEnabled = feedback.soundEnabled
+        audioFeedbackView?.isSoundEnabled = soundEnabled
+        if soundEnabled {
+            UIDevice.current.playInputClick()
+        }
     }
 }
