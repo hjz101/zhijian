@@ -109,25 +109,25 @@ public struct PresetLibraryStore: Sendable {
         try writeIndex(nextIndex, encoder: encoder)
     }
 
-    /// Deletes a preset directory and updates `library_index.json` atomically, removing any orphan directories.
+    /// Updates `library_index.json` atomically first, then removes the preset directory and any orphans.
     public func deletePreset(id: UUID) throws {
         let fileManager = FileManager.default
         let targetDir = presetDirectory(for: id)
-        if fileManager.fileExists(atPath: targetDir.path) {
+
+        if var index = loadIndex() {
+            index.entries.removeAll { $0.id == id }
+            if index.appliedPresetId == id {
+                index.appliedPresetId = index.entries.first?.id ?? id
+            }
+            // Write index before deleting files so readers never observe a missing preset directory.
+            try writeIndex(index)
+            if fileManager.fileExists(atPath: targetDir.path) {
+                try fileManager.removeItem(at: targetDir)
+            }
+            removeOrphanDirectories(keeping: Set(index.entries.map { $0.id.uuidString }))
+        } else if fileManager.fileExists(atPath: targetDir.path) {
             try fileManager.removeItem(at: targetDir)
         }
-
-        guard var index = loadIndex() else {
-            return
-        }
-
-        index.entries.removeAll { $0.id == id }
-        if index.appliedPresetId == id {
-            index.appliedPresetId = index.entries.first?.id ?? id
-        }
-
-        try writeIndex(index)
-        removeOrphanDirectories(keeping: Set(index.entries.map { $0.id.uuidString }))
     }
 
     /// Marks `id` as the host app's applied preset, increments `applySequence`, and updates `library_index.json`.

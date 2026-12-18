@@ -33,6 +33,17 @@ import ZIPFoundation
     #expect(imported.manifest.authorNote == "Test theme note")
     #expect(imported.preset == preset)
     #expect(imported.assets == ["bg_light.jpg": imageBytes])
+
+    // Verify same-volume atomic overwrite when destinationURL already exists.
+    try PresetPackageCodec.export(
+        preset: preset,
+        assets: ["bg_light.jpg": imageBytes],
+        authorNote: "Updated note",
+        to: packageURL
+    )
+    let reimported = try PresetPackageCodec.importPackage(from: packageURL)
+    #expect(reimported.manifest.authorNote == "Updated note")
+    #expect(reimported.preset == preset)
 }
 
 @Test func testKBPackRejectsPathTraversal() throws {

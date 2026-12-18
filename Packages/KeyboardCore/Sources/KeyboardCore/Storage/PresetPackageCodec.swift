@@ -91,9 +91,14 @@ public enum PresetPackageCodec: Sendable {
         let parentDir = destinationURL.deletingLastPathComponent()
         try fileManager.createDirectory(at: parentDir, withIntermediateDirectories: true)
 
-        let tempURL = fileManager.temporaryDirectory
-            .appendingPathComponent("freekey-export-\(UUID().uuidString).kbpack")
-        defer { try? fileManager.removeItem(at: tempURL) }
+        let replacementDir = try fileManager.url(
+            for: .itemReplacementDirectory,
+            in: .userDomainMask,
+            appropriateFor: destinationURL,
+            create: true
+        )
+        defer { try? fileManager.removeItem(at: replacementDir) }
+        let tempURL = replacementDir.appendingPathComponent("package.kbpack", isDirectory: false)
 
         do {
             let archive = try Archive(url: tempURL, accessMode: .create)
