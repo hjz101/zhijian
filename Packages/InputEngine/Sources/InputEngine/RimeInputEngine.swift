@@ -40,6 +40,7 @@ private final class RimeRuntime: @unchecked Sendable {
     private var ownedCStrings: [UnsafeMutablePointer<CChar>] = []
     private var activeApi: UnsafeMutablePointer<RimeApi>?
     private(set) var mountedUserDataDir: URL?
+    private var mountedUserDataDirIsOwned = false
 
     private init() {
         queue.setSpecific(key: Self.queueKey, value: true)
@@ -54,7 +55,8 @@ private final class RimeRuntime: @unchecked Sendable {
 
     func acquire(
         sharedDataDir: URL,
-        userDataDir: URL
+        userDataDir: URL,
+        userDataDirIsOwned: Bool
     ) throws -> (api: UnsafeMutablePointer<RimeApi>, mountedUserDataDir: URL) {
         guard let api = rime_get_api() else {
             throw RimeEngineError.apiUnavailable
@@ -114,6 +116,7 @@ private final class RimeRuntime: @unchecked Sendable {
         api.pointee.initialize(&traits)
         activeApi = api
         mountedUserDataDir = userDataDir
+        mountedUserDataDirIsOwned = userDataDirIsOwned
         isInitialized = true
         refCount = 1
         return (api, userDataDir)
@@ -128,10 +131,15 @@ private final class RimeRuntime: @unchecked Sendable {
         if refCount == 0, isInitialized, let api = activeApi {
             api.pointee.cleanup_all_sessions()
             api.pointee.finalize()
+            let dirToRemove = mountedUserDataDirIsOwned ? mountedUserDataDir : nil
             isInitialized = false
             activeApi = nil
             mountedUserDataDir = nil
+            mountedUserDataDirIsOwned = false
             releaseCStrings()
+            if let dirToRemove {
+                try? FileManager.default.removeItem(at: dirToRemove)
+            }
         }
     }
 
@@ -164,7 +172,6 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
     private var sessionId: RimeSessionId = 0
     private var api: UnsafeMutablePointer<RimeApi>?
     private var ownsRuntimeRef = false
-    private var ownsUserDataDir = false
     private var _activeUserDataDir: URL?
     private var _isChineseActive = true
     private var cachedCandidates: [CandidateItem] = []
@@ -193,12 +200,8 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
     deinit {
         let sid = sessionId
         let shouldReleaseRef = ownsRuntimeRef
-        let dirToRemove = ownsUserDataDir ? _activeUserDataDir : nil
         runtime.performSync {
             runtime.release(sessionId: sid, ownsRuntimeRef: shouldReleaseRef)
-            if let dirToRemove {
-                try? FileManager.default.removeItem(at: dirToRemove)
-            }
         }
     }
 
@@ -285,7 +288,8 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
         do {
             acquired = try runtime.acquire(
                 sharedDataDir: configuration.sharedDataDir,
-                userDataDir: resolved.url
+                userDataDir: resolved.url,
+                userDataDirIsOwned: resolved.owned
             )
         } catch {
             if resolved.owned {
@@ -295,8 +299,8 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
         }
         let acquiredApi = acquired.api
         let mountedDir = acquired.mountedUserDataDir
-        let mountedIsOwned = resolved.owned && (mountedDir.standardizedFileURL == resolved.url.standardizedFileURL)
-        if resolved.owned && !mountedIsOwned {
+        // Clean up the unused temp directory if another engine already owned the global runtime.
+        if resolved.owned && (mountedDir.standardizedFileURL != resolved.url.standardizedFileURL) {
             try? FileManager.default.removeItem(at: resolved.url)
         }
         ownsRuntimeRef = true
@@ -305,9 +309,6 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
         guard sid != 0 else {
             runtime.release(sessionId: 0, ownsRuntimeRef: true)
             ownsRuntimeRef = false
-            if mountedIsOwned {
-                try? FileManager.default.removeItem(at: mountedDir)
-            }
             throw RimeEngineError.sessionCreationFailed
         }
 
@@ -318,7 +319,6 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
         self.api = acquiredApi
         self.sessionId = sid
         self._activeUserDataDir = mountedDir
-        self.ownsUserDataDir = mountedIsOwned
     }
 
     private func resolveUserDataDirLocked() -> (url: URL, owned: Bool) {

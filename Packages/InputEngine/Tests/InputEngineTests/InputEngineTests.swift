@@ -241,4 +241,47 @@ final class InputEngineTests: XCTestCase {
             XCTAssertFalse(fm.fileExists(atPath: fallbackDir.path))
         }
     }
+
+    func testConcurrentEphemeralEngineReleaseKeepsUserDataDirUntilLastReleases() async throws {
+        let fm = FileManager.default
+        let placeholderUserDir = try makeTempDir(prefix: "freekey-concurrent-user")
+        defer { try? fm.removeItem(at: placeholderUserDir) }
+
+        let config = RimeEngineConfiguration(
+            sharedDataDir: Self.repoRimeDataURL,
+            userDataDir: placeholderUserDir,
+            schemaId: "freekey_pinyin",
+            isEphemeral: true
+        )
+
+        var engineA: RimeInputEngine? = RimeInputEngine(configuration: config)
+        var engineB: RimeInputEngine? = RimeInputEngine(configuration: config)
+        try await engineA?.prepareIfNeeded()
+        try await engineB?.prepareIfNeeded()
+
+        let sharedTempDir = try XCTUnwrap(engineA?.activeUserDataDir)
+        XCTAssertEqual(engineB?.activeUserDataDir?.standardizedFileURL, sharedTempDir.standardizedFileURL)
+        XCTAssertTrue(fm.fileExists(atPath: sharedTempDir.path))
+
+        // Releasing Engine A while Engine B is still active must not remove the mounted temp directory.
+        engineA = nil
+        XCTAssertTrue(
+            fm.fileExists(atPath: sharedTempDir.path),
+            "Expected mounted user_data_dir to stay alive while Engine B is active: \(sharedTempDir.path)"
+        )
+
+        var output = EngineOutput()
+        for ch in "nihao" {
+            output = try XCTUnwrap(engineB).processKey(.ascii(ch))
+        }
+        XCTAssertEqual(output.candidates.first?.text, "你好")
+        XCTAssertEqual(try XCTUnwrap(engineB).selectCandidate(at: 0).committedText, "你好")
+
+        // Once the last engine releases, RimeRuntime finalizes and deletes the owned temp directory.
+        engineB = nil
+        XCTAssertFalse(
+            fm.fileExists(atPath: sharedTempDir.path),
+            "Expected mounted user_data_dir to be removed after last engine releases: \(sharedTempDir.path)"
+        )
+    }
 }

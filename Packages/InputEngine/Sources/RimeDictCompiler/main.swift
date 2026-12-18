@@ -121,28 +121,46 @@ private func compile() throws {
         "freekey_pinyin.prism.bin",
     ]
 
-    if fm.fileExists(atPath: outURL.path) {
-        try fm.removeItem(at: outURL)
-    }
-    try fm.createDirectory(at: outURL, withIntermediateDirectories: true)
-
+    // Verify all artifacts and total disk budget before touching --out.
+    var verifiedArtifacts: [(name: String, source: URL, size: Int64)] = []
     var totalBytes: Int64 = 0
     for name in requiredArtifacts {
         let builtFile = stagingDir.appendingPathComponent(name)
         guard fm.fileExists(atPath: builtFile.path) else {
             throw CompilerError.missingArtifact(name)
         }
-        let destFile = outURL.appendingPathComponent(name)
-        try fm.copyItem(at: builtFile, to: destFile)
-        let attrs = try fm.attributesOfItem(atPath: destFile.path)
+        let attrs = try fm.attributesOfItem(atPath: builtFile.path)
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         totalBytes += size
-        print("  copied \(name) (\(size) bytes)")
+        verifiedArtifacts.append((name: name, source: builtFile, size: size))
     }
 
     let sizeLimit: Int64 = 12 * 1024 * 1024
     guard totalBytes < sizeLimit else {
         throw CompilerError.totalSizeExceeded(bytes: totalBytes, limit: sizeLimit)
+    }
+
+    // Stage into a sibling directory on the same volume, then replace --out atomically.
+    let parentDir = outURL.deletingLastPathComponent()
+    try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+    let stagedOutURL = parentDir.appendingPathComponent(".rimedata-stage-\(UUID().uuidString)", isDirectory: true)
+    defer {
+        if fm.fileExists(atPath: stagedOutURL.path) {
+            try? fm.removeItem(at: stagedOutURL)
+        }
+    }
+    try fm.createDirectory(at: stagedOutURL, withIntermediateDirectories: true)
+
+    for artifact in verifiedArtifacts {
+        let destFile = stagedOutURL.appendingPathComponent(artifact.name)
+        try fm.copyItem(at: artifact.source, to: destFile)
+        print("  copied \(artifact.name) (\(artifact.size) bytes)")
+    }
+
+    if fm.fileExists(atPath: outURL.path) {
+        _ = try fm.replaceItemAt(outURL, withItemAt: stagedOutURL)
+    } else {
+        try fm.moveItem(at: stagedOutURL, to: outURL)
     }
     print("Compiled RimeData successfully: \(totalBytes) bytes (\(String(format: "%.2f", Double(totalBytes) / 1_048_576.0)) MB < 12.00 MB)")
 }
