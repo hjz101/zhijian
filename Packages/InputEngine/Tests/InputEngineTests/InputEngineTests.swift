@@ -1,0 +1,244 @@
+import Foundation
+import XCTest
+@testable import InputEngine
+
+final class InputEngineTests: XCTestCase {
+    private static var repoRimeDataURL: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // InputEngineTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // InputEngine
+            .deletingLastPathComponent() // Packages
+            .deletingLastPathComponent() // repo root
+            .appendingPathComponent("FreeKeyExtension/Resources/RimeData", isDirectory: true)
+    }
+
+    private func makeTempDir(prefix: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func makeSnapshot(of directory: URL) throws -> [String: Data] {
+        let fm = FileManager.default
+        let enumerator = fm.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
+        var snapshot: [String: Data] = [:]
+        while let fileURL = enumerator?.nextObject() as? URL {
+            let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey])
+            if values.isRegularFile == true {
+                let relative = fileURL.path.replacingOccurrences(of: directory.path + "/", with: "")
+                snapshot[relative] = try Data(contentsOf: fileURL)
+            }
+        }
+        return snapshot
+    }
+
+    func testRimePinyinTypingNihaoProducesChineseCandidateAndCommits() async throws {
+        let userDir = try makeTempDir(prefix: "freekey-user")
+        defer { try? FileManager.default.removeItem(at: userDir) }
+
+        let config = RimeEngineConfiguration(
+            sharedDataDir: Self.repoRimeDataURL,
+            userDataDir: userDir,
+            schemaId: "freekey_pinyin",
+            isEphemeral: false
+        )
+        let engine = RimeInputEngine(configuration: config)
+        try await engine.prepareIfNeeded()
+
+        var lastOutput = EngineOutput(committedText: nil, preedit: "", candidates: [], hasMoreCandidates: false)
+        for ch in "nihao" {
+            lastOutput = engine.processKey(.ascii(ch))
+        }
+
+        XCTAssertFalse(lastOutput.preedit.isEmpty, "Expected non-empty preedit for 'nihao'")
+        XCTAssertEqual(
+            lastOutput.candidates.first?.text,
+            "你好",
+            "Expected '你好' at index 0, got: \(lastOutput.candidates.map(\.text))"
+        )
+
+        let page0 = engine.fetchCandidates(page: 0, pageSize: 5)
+        XCTAssertFalse(page0.isEmpty)
+
+        let committed = engine.selectCandidate(at: 0)
+        XCTAssertEqual(committed.committedText, "你好")
+        XCTAssertEqual(committed.preedit, "")
+        XCTAssertTrue(committed.candidates.isEmpty)
+
+        // Verify ü -> v mapping and everyday phrase ranking.
+        for (input, expected) in [("zhongguo", "中国"), ("women", "我们"), ("nv", "女"), ("lv", "绿")] {
+            engine.clearComposition()
+            for ch in input {
+                _ = engine.processKey(.ascii(ch))
+            }
+            let candidates = engine.fetchCandidates(page: 0, pageSize: 20)
+            XCTAssertTrue(
+                candidates.contains(where: { $0.text == expected }),
+                "Expected '\(expected)' for '\(input)', got: \(candidates.map(\.text))"
+            )
+        }
+        engine.clearComposition()
+        engine.releaseTransientMemory()
+    }
+
+    func testInsertTextMidCompositionCommitsTopCandidateFirst() async throws {
+        let userDir = try makeTempDir(prefix: "freekey-coordinator")
+        defer { try? FileManager.default.removeItem(at: userDir) }
+
+        let config = RimeEngineConfiguration(
+            sharedDataDir: Self.repoRimeDataURL,
+            userDataDir: userDir,
+            schemaId: "freekey_pinyin",
+            isEphemeral: false
+        )
+        let engine = RimeInputEngine(configuration: config)
+        try await engine.prepareIfNeeded()
+
+        let coordinator = InputCoordinator(engine: engine)
+        var last = CoordinatorOutput(
+            textToInsert: nil,
+            deleteBackwardCount: 0,
+            preedit: "",
+            candidates: [],
+            hasMoreCandidates: false,
+            isChineseActive: true
+        )
+        for ch in "nihao" {
+            last = coordinator.handle(.character(String(ch)))
+        }
+        XCTAssertFalse(last.preedit.isEmpty)
+        let topCandidate = try XCTUnwrap(last.candidates.first?.text)
+
+        let afterInsert = coordinator.handle(.insertText("！"))
+        XCTAssertEqual(afterInsert.textToInsert, topCandidate + "！")
+        XCTAssertEqual(afterInsert.preedit, "")
+        XCTAssertTrue(afterInsert.candidates.isEmpty)
+        XCTAssertEqual(afterInsert.deleteBackwardCount, 0)
+
+        let emptyBackspace = coordinator.handle(.backspace)
+        XCTAssertEqual(emptyBackspace.deleteBackwardCount, 1)
+
+        // Backspace mid-composition edits preedit instead of deleting host text.
+        _ = coordinator.handle(.character("n"))
+        let beforeBackspace = coordinator.handle(.character("i"))
+        XCTAssertFalse(beforeBackspace.preedit.isEmpty)
+        let midBackspace = coordinator.handle(.backspace)
+        XCTAssertEqual(midBackspace.deleteBackwardCount, 0)
+        XCTAssertNotEqual(midBackspace.preedit, beforeBackspace.preedit)
+        coordinator.clearComposition()
+    }
+
+    func testEnglishModeAndAsciiKeyboardTypeBypassRime() async throws {
+        let userDir = try makeTempDir(prefix: "freekey-ascii")
+        defer { try? FileManager.default.removeItem(at: userDir) }
+
+        let config = RimeEngineConfiguration(
+            sharedDataDir: Self.repoRimeDataURL,
+            userDataDir: userDir,
+            schemaId: "freekey_pinyin",
+            isEphemeral: false
+        )
+        let engine = RimeInputEngine(configuration: config)
+        try await engine.prepareIfNeeded()
+
+        let coordinator = InputCoordinator(engine: engine)
+
+        // Toggle to English mode.
+        _ = coordinator.handle(.toggleLanguage)
+        XCTAssertFalse(coordinator.isChineseActive)
+        let englishOut = coordinator.handle(.character("a"))
+        XCTAssertEqual(englishOut.textToInsert, "a")
+        XCTAssertEqual(englishOut.preedit, "")
+        XCTAssertTrue(englishOut.candidates.isEmpty)
+
+        // Re-enable Chinese, then activate ASCII/Email keyboard context.
+        _ = coordinator.handle(.toggleLanguage)
+        XCTAssertTrue(coordinator.isChineseActive)
+        coordinator.setAsciiContext(true)
+        let asciiOut = coordinator.handle(.character("a"))
+        XCTAssertEqual(asciiOut.textToInsert, "a")
+        XCTAssertEqual(asciiOut.preedit, "")
+        XCTAssertTrue(asciiOut.candidates.isEmpty)
+
+        // Disable ASCII context and confirm Chinese punctuator maps "." -> "。".
+        coordinator.setAsciiContext(false)
+        let punctOut = coordinator.handle(.character("."))
+        XCTAssertEqual(punctOut.textToInsert, "。")
+        XCTAssertEqual(punctOut.preedit, "")
+    }
+
+    func testEphemeralModeDoesNotWriteToSharedDataDir() async throws {
+        let fm = FileManager.default
+        let sharedCopy = try makeTempDir(prefix: "freekey-shared-ro")
+        let placeholderUserDir = try makeTempDir(prefix: "freekey-unused-user")
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sharedCopy.path)
+            try? fm.removeItem(at: sharedCopy)
+            try? fm.removeItem(at: placeholderUserDir)
+        }
+
+        for item in try fm.contentsOfDirectory(at: Self.repoRimeDataURL, includingPropertiesForKeys: nil) {
+            try fm.copyItem(at: item, to: sharedCopy.appendingPathComponent(item.lastPathComponent))
+        }
+        let beforeSnapshot = try makeSnapshot(of: sharedCopy)
+        let beforeUserContents = try fm.contentsOfDirectory(atPath: placeholderUserDir.path)
+
+        var ephemeralDir: URL?
+        do {
+            let config = RimeEngineConfiguration(
+                sharedDataDir: sharedCopy,
+                userDataDir: placeholderUserDir,
+                schemaId: "freekey_pinyin",
+                isEphemeral: true
+            )
+            let engine = RimeInputEngine(configuration: config)
+            try await engine.prepareIfNeeded()
+            ephemeralDir = engine.activeUserDataDir
+            let resolvedDir = try XCTUnwrap(ephemeralDir)
+            XCTAssertNotEqual(resolvedDir.standardizedFileURL, sharedCopy.standardizedFileURL)
+            XCTAssertNotEqual(resolvedDir.standardizedFileURL, placeholderUserDir.standardizedFileURL)
+            XCTAssertTrue(fm.fileExists(atPath: resolvedDir.path))
+
+            for ch in "nihao" {
+                _ = engine.processKey(.ascii(ch))
+            }
+            _ = engine.selectCandidate(at: 0)
+            engine.clearComposition()
+        }
+
+        let afterSnapshot = try makeSnapshot(of: sharedCopy)
+        let afterUserContents = try fm.contentsOfDirectory(atPath: placeholderUserDir.path)
+        XCTAssertEqual(beforeSnapshot, afterSnapshot)
+        XCTAssertEqual(beforeUserContents, afterUserContents)
+        if let ephemeralDir {
+            XCTAssertFalse(
+                fm.fileExists(atPath: ephemeralDir.path),
+                "Expected ephemeral userDataDir to be cleaned up on teardown: \(ephemeralDir.path)"
+            )
+        }
+
+        // Passing sharedDataDir as userDataDir in non-ephemeral mode must fall back cleanly.
+        var fallbackDir: URL?
+        do {
+            let fallbackConfig = RimeEngineConfiguration(
+                sharedDataDir: sharedCopy,
+                userDataDir: sharedCopy,
+                schemaId: "freekey_pinyin",
+                isEphemeral: false
+            )
+            let fallbackEngine = RimeInputEngine(configuration: fallbackConfig)
+            try await fallbackEngine.prepareIfNeeded()
+            fallbackDir = fallbackEngine.activeUserDataDir
+            let resolved = try XCTUnwrap(fallbackDir)
+            XCTAssertNotEqual(resolved.standardizedFileURL, sharedCopy.standardizedFileURL)
+            XCTAssertTrue(fm.fileExists(atPath: resolved.path))
+        }
+        let afterFallbackSnapshot = try makeSnapshot(of: sharedCopy)
+        XCTAssertEqual(beforeSnapshot, afterFallbackSnapshot)
+        if let fallbackDir {
+            XCTAssertFalse(fm.fileExists(atPath: fallbackDir.path))
+        }
+    }
+}

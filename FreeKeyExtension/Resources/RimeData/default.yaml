@@ -1,0 +1,26 @@
+__build_info:
+  rime_version: 1.18.0
+  timestamps:
+    default: 1797611689
+    default.custom: 0
+ascii_composer:
+  good_old_caps_lock: true
+  switch_key:
+    Caps_Lock: clear
+    Control_L: noop
+    Control_R: noop
+    Shift_L: noop
+    Shift_R: noop
+config_version: 1.0
+key_binder:
+  bindings:
+    - {accept: minus, send: Page_Up, when: has_menu}
+    - {accept: equal, send: Page_Down, when: has_menu}
+menu:
+  page_size: 9
+schema_list:
+  - schema: freekey_pinyin
+switcher:
+  caption: "方案"
+  hotkeys:
+    []

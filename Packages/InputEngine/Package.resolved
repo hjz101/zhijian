@@ -1,0 +1,24 @@
+{
+  "originHash" : "12f01ff9a6259c02130b0f992f19b380b5a5c6dadcc7eaa1f10833d6d286fba5",
+  "pins" : [
+    {
+      "identity" : "librime-xcframework",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ghostflyby/librime-xcframework.git",
+      "state" : {
+        "revision" : "9fc829621a099eef980570adcc55a170c19d5bd0",
+        "version" : "1.18.0-pack.0.0.0"
+      }
+    },
+    {
+      "identity" : "zipfoundation",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/weichsel/ZIPFoundation.git",
+      "state" : {
+        "revision" : "e7048f0569f0ba37df26f8357f560b9d25e9a284",
+        "version" : "0.9.21"
+      }
+    }
+  ],
+  "version" : 3
+}

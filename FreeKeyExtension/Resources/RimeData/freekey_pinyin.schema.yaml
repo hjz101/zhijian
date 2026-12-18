@@ -1,0 +1,128 @@
+__build_info:
+  rime_version: 1.18.0
+  timestamps:
+    default: 1797611689
+    default.custom: 0
+    freekey_pinyin.custom: 0
+    freekey_pinyin.schema: 1797611689
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - script_translator
+key_binder:
+  bindings:
+    - {accept: minus, send: Page_Up, when: has_menu}
+    - {accept: equal, send: Page_Down, when: has_menu}
+  import_preset: default
+menu:
+  page_size: 9
+punctuator:
+  full_shape:
+    "!": "！"
+    "\"": {pair: ["“", "”"]}
+    "'": {pair: ["‘", "’"]}
+    "(": "（"
+    ")": "）"
+    ",": "，"
+    .: "。"
+    "/": "、"
+    ":": "："
+    ";": "；"
+    "<": "《"
+    ">": "》"
+    "?": "？"
+    "[": "【"
+    "]": "】"
+    "{": "｛"
+    "}": "｝"
+  half_shape:
+    "!": "！"
+    "\"": {pair: ["“", "”"]}
+    "#": "#"
+    "%": "%"
+    "&": "&"
+    "'": {pair: ["‘", "’"]}
+    "(": "（"
+    ")": "）"
+    "*": "*"
+    "+": "+"
+    ",": "，"
+    "-": "-"
+    .: "。"
+    "/": "、"
+    ":": "："
+    ";": "；"
+    "<": "《"
+    "=": "="
+    ">": "》"
+    "?": "？"
+    "@": "@"
+    "[": "【"
+    "\\": "、"
+    "]": "】"
+    "^": "……"
+    _: "——"
+    "`": "·"
+    "{": "「"
+    "|": "｜"
+    "}": "」"
+    "~": "～"
+recognizer:
+  patterns:
+    email: "^[A-Za-z][-_.0-9A-Za-z]*@.*$"
+    url: "^(www[.]|https?:|ftp[.:]|mailto:|file:).*$"
+schema:
+  author:
+    - FreeKey
+  description: |
+    Lightweight Simplified Chinese Pinyin schema built exclusively from
+    MIT-licensed mozillazg/pinyin-data and mozillazg/phrase-pinyin-data.
+
+  name: "自由拼音"
+  schema_id: freekey_pinyin
+  version: 1.0
+speller:
+  algebra:
+    - "abbrev/^([a-z]).+$/$1/"
+    - "abbrev/^([zcs]h).+$/$1/"
+    - "derive/^([nl])ve$/$1ue/"
+    - "derive/^([jqxy])u/$1v/"
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: ["中文", "英文"]
+  - name: full_shape
+    reset: 0
+    states: ["半角", "全角"]
+  - name: ascii_punct
+    reset: 0
+    states: ["，。", ",."]
+translator:
+  dictionary: freekey_pinyin
+  enable_encoder: false
+  enable_sentence: true
+  enable_user_dict: true
+  encode_commit_history: false
+  max_phrase_length: 7
+  preedit_format:
+    - "xform/([nl])v/$1ü/"
+    - "xform/([nl])ue/$1üe/"
+    - "xform/([jqxy])v/$1u/"
+  prism: freekey_pinyin
