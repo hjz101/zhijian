@@ -3,6 +3,24 @@ import Foundation
 import Testing
 @testable import KeyboardCore
 
+private extension CanvasKeySpec {
+    static func mock(
+        id: UUID = UUID(),
+        frame: NormalizedRect,
+        zIndex: Int = 0,
+        label: String = "",
+        primaryAction: KeyAction? = nil
+    ) -> CanvasKeySpec {
+        CanvasKeySpec(
+            id: id,
+            frame: frame,
+            zIndex: zIndex,
+            label: label,
+            primaryAction: primaryAction ?? .character(label)
+        )
+    }
+}
+
 @Test func hitTestPrefersHigherZIndexWhenOverlapping() {
     let low = CanvasKeySpec.mock(frame: NormalizedRect(x: 0.1, y: 0.1, width: 0.3, height: 0.3), zIndex: 1, label: "a")
     let high = CanvasKeySpec.mock(frame: NormalizedRect(x: 0.2, y: 0.1, width: 0.3, height: 0.3), zIndex: 5, label: "b")

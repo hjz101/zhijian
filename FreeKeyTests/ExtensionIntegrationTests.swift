@@ -124,4 +124,48 @@ final class ExtensionIntegrationTests: XCTestCase {
         XCTAssertEqual(committed.committedText, "你好")
         XCTAssertEqual(committed.preedit, "")
     }
+
+    @MainActor
+    func testCandidatePaginationButtonAndScrollResetBehavior() throws {
+        let preset = StarterTemplates.standard26Key()
+        let keyboardView = FreeCanvasKeyboardView(
+            preset: preset,
+            activeLayer: .main,
+            renderMode: .interactive
+        )
+        keyboardView.frame = CGRect(x: 0, y: 0, width: 320, height: 284)
+        keyboardView.layoutIfNeeded()
+
+        var moreRequested = 0
+        keyboardView.onRequestMoreCandidates = { moreRequested += 1 }
+
+        let page0 = (0..<9).map { CandidateItem(index: $0, text: "候选\($0)") }
+        keyboardView.updateComposition(preedit: "shi", candidates: page0, isChineseActive: true, hasMoreCandidates: true)
+        keyboardView.layoutIfNeeded()
+
+        let moreButton = try XCTUnwrap(
+            keyboardView.topBarView.subviews.compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "更多候选词" }
+        )
+        XCTAssertFalse(moreButton.isHidden)
+        moreButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(moreRequested, 1)
+
+        let scrollView = try XCTUnwrap(
+            keyboardView.topBarView.subviews.compactMap { $0 as? UIScrollView }.first
+        )
+        scrollView.setContentOffset(CGPoint(x: 120, y: 0), animated: false)
+        XCTAssertGreaterThan(scrollView.contentOffset.x, 0)
+
+        // Appending page 1+ for the same preedit must preserve scroll offset.
+        let page0And1 = page0 + (9..<18).map { CandidateItem(index: $0, text: "候选\($0)") }
+        keyboardView.updateComposition(preedit: "shi", candidates: page0And1, isChineseActive: true, hasMoreCandidates: false)
+        keyboardView.layoutIfNeeded()
+        XCTAssertTrue(moreButton.isHidden)
+        XCTAssertGreaterThan(scrollView.contentOffset.x, 0)
+
+        // Changing preedit must reset scroll offset back to 0.
+        keyboardView.updateComposition(preedit: "ni", candidates: [CandidateItem(index: 0, text: "你")], isChineseActive: true, hasMoreCandidates: false)
+        keyboardView.layoutIfNeeded()
+        XCTAssertEqual(scrollView.contentOffset.x, 0, accuracy: 0.5)
+    }
 }

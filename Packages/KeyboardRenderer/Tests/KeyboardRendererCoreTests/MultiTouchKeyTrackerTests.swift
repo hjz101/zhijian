@@ -4,6 +4,24 @@ import KeyboardCore
 import Testing
 @testable import KeyboardRendererCore
 
+private extension CanvasKeySpec {
+    static func mock(
+        id: UUID = UUID(),
+        frame: NormalizedRect,
+        zIndex: Int = 0,
+        label: String = "",
+        primaryAction: KeyAction? = nil
+    ) -> CanvasKeySpec {
+        CanvasKeySpec(
+            id: id,
+            frame: frame,
+            zIndex: zIndex,
+            label: label,
+            primaryAction: primaryAction ?? .character(label)
+        )
+    }
+}
+
 private func actions(from events: [TouchKeyEvent]) -> [KeyAction] {
     events.compactMap { event in
         if case let .action(action) = event {
@@ -78,6 +96,36 @@ private func cursorDeltas(from events: [TouchKeyEvent]) -> [Int] {
     _ = tracker.touchBegan(id: 3, at: start, in: canvasSize, keys: keys, snapGapRadius: 12)
     let tapEvents = tracker.touchEnded(id: 3, at: CGPoint(x: start.x, y: start.y + 10))
     #expect(actions(from: tapEvents) == [.character("q")])
+}
+
+@Test func diagonalSlideDoesNotTriggerVerticalSwipe() {
+    let canvasSize = CGSize(width: 400, height: 200)
+    let keyQ = CanvasKeySpec(
+        frame: NormalizedRect(x: 0.1, y: 0.2, width: 0.3, height: 0.4),
+        label: "q",
+        swipeUpLabel: "1",
+        swipeDownLabel: "!",
+        primaryAction: .character("q"),
+        swipeUpAction: .insertText("1"),
+        swipeDownAction: .insertText("!")
+    )
+    let start = CGPoint(x: 100, y: 80)
+    let tracker = MultiTouchKeyTracker()
+
+    // Diagonal upward (dx=40, dy=-25): horizontal dominates -> primaryAction
+    _ = tracker.touchBegan(id: 1, at: start, in: canvasSize, keys: [keyQ], snapGapRadius: 12)
+    let diagonalUp = tracker.touchEnded(id: 1, at: CGPoint(x: start.x + 40, y: start.y - 25))
+    #expect(actions(from: diagonalUp) == [.character("q")])
+
+    // Diagonal downward (dx=40, dy=25): horizontal dominates -> primaryAction
+    _ = tracker.touchBegan(id: 2, at: start, in: canvasSize, keys: [keyQ], snapGapRadius: 12)
+    let diagonalDown = tracker.touchEnded(id: 2, at: CGPoint(x: start.x + 40, y: start.y + 25))
+    #expect(actions(from: diagonalDown) == [.character("q")])
+
+    // Vertical upward (dx=8, dy=-25): vertical dominates -> swipeUpAction
+    _ = tracker.touchBegan(id: 3, at: start, in: canvasSize, keys: [keyQ], snapGapRadius: 12)
+    let verticalUp = tracker.touchEnded(id: 3, at: CGPoint(x: start.x + 8, y: start.y - 25))
+    #expect(actions(from: verticalUp) == [.insertText("1")])
 }
 
 @Test func spacebarLongPressDragEmitsCursorDeltasWithoutSpaceOutput() {

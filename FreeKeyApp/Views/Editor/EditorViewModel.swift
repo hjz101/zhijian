@@ -48,8 +48,8 @@ enum BackgroundImageError: LocalizedError, Equatable {
 @MainActor
 @Observable
 final class EditorViewModel {
-    private static let maxBackgroundPixelSize = 1290
-    private static let maxBackgroundBytes = 1 * 1024 * 1024
+    private nonisolated static let maxBackgroundPixelSize = 1290
+    private nonisolated static let maxBackgroundBytes = 1 * 1024 * 1024
     private static let maxUndoDepth = 50
 
     var draft: KeyboardPreset
@@ -408,8 +408,10 @@ final class EditorViewModel {
 
     // MARK: - Background Images & Assets
 
-    func setBackgroundImage(_ imageData: Data, forLight: Bool) throws {
-        let compressedJPEG = try Self.downsampleAndEncodeJPEG(from: imageData)
+    func setBackgroundImage(_ imageData: Data, forLight: Bool) async throws {
+        let compressedJPEG = try await Task.detached(priority: .userInitiated) {
+            try Self.downsampleAndEncodeJPEG(from: imageData)
+        }.value
         let side = forLight ? "light" : "dark"
         let assetName = "bg_\(side)_\(UUID().uuidString.prefix(8).lowercased()).jpg"
 
@@ -523,7 +525,7 @@ final class EditorViewModel {
         }
     }
 
-    private static func downsampleAndEncodeJPEG(from imageData: Data) throws -> Data {
+    private nonisolated static func downsampleAndEncodeJPEG(from imageData: Data) throws -> Data {
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithData(imageData as CFData, sourceOptions as CFDictionary) else {
             throw BackgroundImageError.invalidImageData

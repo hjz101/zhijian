@@ -177,21 +177,4 @@ public struct CanvasKeySpec: Codable, Hashable, Sendable, Identifiable {
             styleOverride: styleOverride?.sanitized()
         )
     }
-
-    /// Convenience factory for geometry and renderer tests.
-    public static func mock(
-        id: UUID = UUID(),
-        frame: NormalizedRect,
-        zIndex: Int = 0,
-        label: String = "",
-        primaryAction: KeyAction? = nil
-    ) -> CanvasKeySpec {
-        CanvasKeySpec(
-            id: id,
-            frame: frame,
-            zIndex: zIndex,
-            label: label,
-            primaryAction: primaryAction ?? .character(label)
-        )
-    }
 }

@@ -14,19 +14,23 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
     var isCapsLocked: Bool = false
     var preedit: String = ""
     var candidates: [CandidateItem] = []
+    var hasMoreCandidates: Bool = false
     var isChineseActive: Bool = true
     var assetResolver: (String) -> URL? = { _ in nil }
     var onKeyAction: ((KeyAction) -> Void)?
     var onSelectCandidate: ((Int) -> Void)?
+    var onRequestMoreCandidates: (() -> Void)?
     var onCursorMove: ((Int) -> Void)?
 
     final class Coordinator {
         var assetResolver: (String) -> URL? = { _ in nil }
         var onKeyAction: ((KeyAction) -> Void)?
         var onSelectCandidate: ((Int) -> Void)?
+        var onRequestMoreCandidates: (() -> Void)?
         var onCursorMove: ((Int) -> Void)?
         var lastPreedit: String = ""
         var lastCandidates: [CandidateItem] = []
+        var lastHasMoreCandidates: Bool = false
         var lastIsChineseActive: Bool = true
     }
 
@@ -39,9 +43,11 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
         coordinator.assetResolver = assetResolver
         coordinator.onKeyAction = onKeyAction
         coordinator.onSelectCandidate = onSelectCandidate
+        coordinator.onRequestMoreCandidates = onRequestMoreCandidates
         coordinator.onCursorMove = onCursorMove
         coordinator.lastPreedit = preedit
         coordinator.lastCandidates = candidates
+        coordinator.lastHasMoreCandidates = hasMoreCandidates
         coordinator.lastIsChineseActive = isChineseActive
 
         let view = FreeCanvasKeyboardView(
@@ -59,6 +65,9 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
             onSelectCandidate: { [weak coordinator] index in
                 coordinator?.onSelectCandidate?(index)
             },
+            onRequestMoreCandidates: { [weak coordinator] in
+                coordinator?.onRequestMoreCandidates?()
+            },
             onCursorMove: { [weak coordinator] delta in
                 coordinator?.onCursorMove?(delta)
             }
@@ -68,7 +77,8 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
         view.updateComposition(
             preedit: preedit,
             candidates: candidates,
-            isChineseActive: isChineseActive
+            isChineseActive: isChineseActive,
+            hasMoreCandidates: hasMoreCandidates
         )
         return view
     }
@@ -78,6 +88,7 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
         coordinator.assetResolver = assetResolver
         coordinator.onKeyAction = onKeyAction
         coordinator.onSelectCandidate = onSelectCandidate
+        coordinator.onRequestMoreCandidates = onRequestMoreCandidates
         coordinator.onCursorMove = onCursorMove
 
         if uiView.renderMode != renderMode {
@@ -100,14 +111,17 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
         }
         if coordinator.lastPreedit != preedit
             || coordinator.lastCandidates != candidates
+            || coordinator.lastHasMoreCandidates != hasMoreCandidates
             || coordinator.lastIsChineseActive != isChineseActive {
             coordinator.lastPreedit = preedit
             coordinator.lastCandidates = candidates
+            coordinator.lastHasMoreCandidates = hasMoreCandidates
             coordinator.lastIsChineseActive = isChineseActive
             uiView.updateComposition(
                 preedit: preedit,
                 candidates: candidates,
-                isChineseActive: isChineseActive
+                isChineseActive: isChineseActive,
+                hasMoreCandidates: hasMoreCandidates
             )
         }
     }

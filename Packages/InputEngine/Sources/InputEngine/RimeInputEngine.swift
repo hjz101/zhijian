@@ -247,17 +247,21 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
     }
 
     public func fetchCandidates(page: Int, pageSize: Int) -> [CandidateItem] {
+        fetchCandidatesPage(page: page, pageSize: pageSize).items
+    }
+
+    public func fetchCandidatesPage(page: Int, pageSize: Int) -> (items: [CandidateItem], hasMore: Bool) {
         runtime.performSync {
             guard let api, sessionId != 0, page >= 0, pageSize > 0 else {
-                return []
+                return ([], false)
             }
             let (start, overflow) = page.multipliedReportingOverflow(by: pageSize)
             guard !overflow, start <= Int(Int32.max) else {
-                return []
+                return ([], false)
             }
             let fetched = fetchCandidatesLocked(api: api, sessionId: sessionId, startIndex: start, limit: pageSize)
             cachedCandidates = fetched.items
-            return fetched.items
+            return fetched
         }
     }
 

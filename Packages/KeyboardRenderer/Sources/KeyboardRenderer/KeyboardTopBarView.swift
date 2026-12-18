@@ -202,13 +202,14 @@ public final class PresetSwitcherOverlayView: UIView {
 /// Fixed top bar (default 56 pt): upper 18 pt preedit/banner strip + lower 38 pt toolbar/candidate strip.
 /// Automatically injects a fallback globe button when `needsInputModeSwitchKey == true`
 /// and the active canvas layer lacks a `.nextKeyboard` key.
-public final class KeyboardTopBarView: UIView {
+public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
     public var topBarHeight: CGFloat = KeyboardTopBarLayout.defaultTopBarHeight {
         didSet { setNeedsLayout() }
     }
 
     public var onAction: ((KeyAction) -> Void)?
     public var onSelectCandidate: ((Int) -> Void)?
+    public var onRequestMoreCandidates: (() -> Void)?
 
     private var toolbarItems: [ToolbarItemSpec] = ToolbarItemSpec.defaultItems
     private var style = CandidateBarStyle(
@@ -224,6 +225,8 @@ public final class KeyboardTopBarView: UIView {
     private var transientBanner: String?
     private var candidates: [CandidateItem] = []
     private var isChineseActive: Bool = true
+    private var hasMoreCandidates: Bool = false
+    private var isRequestingMoreCandidates: Bool = false
     private var shouldShowFallbackGlobe: Bool = false
 
     private let preeditLabel = UILabel()
@@ -231,6 +234,7 @@ public final class KeyboardTopBarView: UIView {
     private let toolbarStack = UIStackView()
     private let candidateScrollView = UIScrollView()
     private let candidateStack = UIStackView()
+    private let loadMoreButton = UIButton(type: .system)
     private let fallbackGlobeButton = UIButton(type: .system)
 
     private var candidateButtonPool: [UIButton] = []
@@ -269,12 +273,16 @@ public final class KeyboardTopBarView: UIView {
     public func updateComposition(
         preedit: String,
         candidates: [CandidateItem],
-        isChineseActive: Bool
+        isChineseActive: Bool,
+        hasMoreCandidates: Bool = false
     ) {
+        let preeditChanged = (self.preeditText != preedit)
         let languageChanged = (self.isChineseActive != isChineseActive)
         self.preeditText = preedit
         self.candidates = candidates
         self.isChineseActive = isChineseActive
+        self.hasMoreCandidates = hasMoreCandidates
+        self.isRequestingMoreCandidates = false
         if !preedit.isEmpty, transientBanner != nil {
             bannerClearWorkItem?.cancel()
             bannerClearWorkItem = nil
@@ -286,6 +294,9 @@ public final class KeyboardTopBarView: UIView {
         }
         rebuildCandidateButtons()
         updateVisibility()
+        if preeditChanged || candidates.isEmpty {
+            candidateScrollView.setContentOffset(.zero, animated: false)
+        }
         setNeedsLayout()
     }
 
@@ -321,12 +332,20 @@ public final class KeyboardTopBarView: UIView {
 
         candidateScrollView.showsHorizontalScrollIndicator = false
         candidateScrollView.alwaysBounceHorizontal = true
+        candidateScrollView.delegate = self
         addSubview(candidateScrollView)
 
         candidateStack.axis = .horizontal
         candidateStack.alignment = .center
         candidateStack.spacing = 6
         candidateScrollView.addSubview(candidateStack)
+
+        loadMoreButton.setImage(UIImage(systemName: "chevron.right"), for: .normal)
+        loadMoreButton.accessibilityLabel = "更多候选词"
+        loadMoreButton.addAction(UIAction { [weak self] _ in
+            self?.requestMoreCandidatesIfNeeded()
+        }, for: .touchUpInside)
+        addSubview(loadMoreButton)
 
         fallbackGlobeButton.setImage(UIImage(systemName: "globe"), for: .normal)
         fallbackGlobeButton.accessibilityLabel = "切换输入法"
@@ -340,7 +359,9 @@ public final class KeyboardTopBarView: UIView {
         backgroundColor = UIColor(freeKeyHex: style.backgroundColor)
         preeditLabel.font = .systemFont(ofSize: CGFloat(style.preeditFontSize), weight: .medium)
         preeditLabel.textColor = UIColor(freeKeyHex: style.preeditTextColor, fallback: .systemBlue)
-        fallbackGlobeButton.tintColor = UIColor(freeKeyHex: style.textColor, fallback: .label)
+        let controlTint = UIColor(freeKeyHex: style.textColor, fallback: .label)
+        loadMoreButton.tintColor = controlTint
+        fallbackGlobeButton.tintColor = controlTint
     }
 
     private func updatePreeditLabel() {
@@ -355,7 +376,27 @@ public final class KeyboardTopBarView: UIView {
         let isComposing = !candidates.isEmpty
         toolbarStack.isHidden = isComposing
         candidateScrollView.isHidden = !isComposing
+        loadMoreButton.isHidden = !(isComposing && hasMoreCandidates)
         fallbackGlobeButton.isHidden = !shouldShowFallbackGlobe
+    }
+
+    private func requestMoreCandidatesIfNeeded() {
+        guard hasMoreCandidates, !isRequestingMoreCandidates else { return }
+        isRequestingMoreCandidates = true
+        onRequestMoreCandidates?()
+    }
+
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === candidateScrollView,
+              scrollView.isDragging || scrollView.isDecelerating,
+              hasMoreCandidates,
+              !isRequestingMoreCandidates,
+              scrollView.contentSize.width > 0 else {
+            return
+        }
+        if scrollView.contentOffset.x + scrollView.bounds.width >= scrollView.contentSize.width - 24 {
+            requestMoreCandidatesIfNeeded()
+        }
     }
 
     private func rebuildToolbarButtons() {
@@ -458,8 +499,11 @@ public final class KeyboardTopBarView: UIView {
         let contentX = globeWidth + 4
         let contentWidth = max(0, bounds.width - contentX - 4)
         let contentFrame = CGRect(x: contentX, y: stripY, width: contentWidth, height: stripH)
+        let showMore = !candidates.isEmpty && hasMoreCandidates
+        let moreWidth: CGFloat = showMore ? 32 : 0
         toolbarStack.frame = contentFrame
-        candidateScrollView.frame = contentFrame
+        candidateScrollView.frame = CGRect(x: contentX, y: stripY, width: max(0, contentWidth - moreWidth), height: stripH)
+        loadMoreButton.frame = CGRect(x: contentFrame.maxX - moreWidth, y: stripY, width: moreWidth, height: stripH)
 
         let fitSize = candidateStack.systemLayoutSizeFitting(
             CGSize(width: UIView.layoutFittingCompressedSize.width, height: stripH),

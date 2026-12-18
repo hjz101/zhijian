@@ -181,6 +181,9 @@ public final class FreeCanvasKeyboardView: UIView {
     public var onSelectCandidate: ((Int) -> Void)? {
         didSet { topBarView.onSelectCandidate = onSelectCandidate }
     }
+    public var onRequestMoreCandidates: (() -> Void)? {
+        didSet { topBarView.onRequestMoreCandidates = onRequestMoreCandidates }
+    }
     public var onSelectPreset: ((UUID) -> Void)?
     public var onCursorMove: ((Int) -> Void)?
 
@@ -213,6 +216,7 @@ public final class FreeCanvasKeyboardView: UIView {
         availablePresets: [PresetSummary] = [],
         onKeyAction: ((KeyAction) -> Void)? = nil,
         onSelectCandidate: ((Int) -> Void)? = nil,
+        onRequestMoreCandidates: (() -> Void)? = nil,
         onSelectPreset: ((UUID) -> Void)? = nil,
         onCursorMove: ((Int) -> Void)? = nil
     ) {
@@ -225,6 +229,7 @@ public final class FreeCanvasKeyboardView: UIView {
         self.availablePresets = availablePresets
         self.onKeyAction = onKeyAction
         self.onSelectCandidate = onSelectCandidate
+        self.onRequestMoreCandidates = onRequestMoreCandidates
         self.onSelectPreset = onSelectPreset
         self.onCursorMove = onCursorMove
         super.init(frame: .zero)
@@ -241,12 +246,14 @@ public final class FreeCanvasKeyboardView: UIView {
     public func updateComposition(
         preedit: String,
         candidates: [CandidateItem],
-        isChineseActive: Bool
+        isChineseActive: Bool,
+        hasMoreCandidates: Bool = false
     ) {
         topBarView.updateComposition(
             preedit: preedit,
             candidates: candidates,
-            isChineseActive: isChineseActive
+            isChineseActive: isChineseActive,
+            hasMoreCandidates: hasMoreCandidates
         )
     }
 
@@ -387,6 +394,7 @@ public final class FreeCanvasKeyboardView: UIView {
             self?.emitKeyAction(action)
         }
         topBarView.onSelectCandidate = onSelectCandidate
+        topBarView.onRequestMoreCandidates = onRequestMoreCandidates
         addSubview(topBarView)
 
         addSubview(keyPreviewPopup)

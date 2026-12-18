@@ -284,4 +284,38 @@ final class InputEngineTests: XCTestCase {
             "Expected mounted user_data_dir to be removed after last engine releases: \(sharedTempDir.path)"
         )
     }
+
+    func testCandidatePaginationLoadsSecondPageAndCommitsAbsoluteIndex() async throws {
+        let userDir = try makeTempDir(prefix: "freekey-pagination")
+        defer { try? FileManager.default.removeItem(at: userDir) }
+
+        let config = RimeEngineConfiguration(
+            sharedDataDir: Self.repoRimeDataURL,
+            userDataDir: userDir,
+            schemaId: "freekey_pinyin",
+            isEphemeral: false
+        )
+        let engine = RimeInputEngine(configuration: config)
+        try await engine.prepareIfNeeded()
+
+        let coordinator = InputCoordinator(engine: engine)
+        var page0 = CoordinatorOutput()
+        for ch in "shi" {
+            page0 = coordinator.handle(.character(String(ch)))
+        }
+        XCTAssertEqual(page0.candidates.count, 9)
+        XCTAssertTrue(page0.hasMoreCandidates, "Expected more than 9 candidates for 'shi'")
+
+        let page1 = coordinator.loadMoreCandidates(pageSize: 9)
+        XCTAssertGreaterThan(page1.candidates.count, page0.candidates.count)
+        let secondPageFirst = page1.candidates[9]
+        XCTAssertEqual(secondPageFirst.index, 9)
+        XCTAssertFalse(secondPageFirst.text.isEmpty)
+
+        let committed = coordinator.selectCandidate(at: secondPageFirst.index)
+        XCTAssertEqual(committed.textToInsert, secondPageFirst.text)
+        XCTAssertEqual(committed.preedit, "")
+        XCTAssertTrue(committed.candidates.isEmpty)
+        XCTAssertFalse(committed.hasMoreCandidates)
+    }
 }

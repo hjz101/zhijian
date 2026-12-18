@@ -192,7 +192,7 @@ struct SkinInspectorPanel: View {
                         viewModel.errorMessage = BackgroundImageError.invalidImageData.localizedDescription
                         return
                     }
-                    try viewModel.setBackgroundImage(data, forLight: targetIsLight)
+                    try await viewModel.setBackgroundImage(data, forLight: targetIsLight)
                 } catch {
                     viewModel.errorMessage = error.localizedDescription
                 }

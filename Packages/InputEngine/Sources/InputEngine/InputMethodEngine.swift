@@ -50,6 +50,19 @@ public protocol InputMethodEngine: AnyObject {
     func processKey(_ key: EngineKeyInput) -> EngineOutput
     func selectCandidate(at index: Int) -> EngineOutput
     func fetchCandidates(page: Int, pageSize: Int) -> [CandidateItem]
+    func fetchCandidatesPage(page: Int, pageSize: Int) -> (items: [CandidateItem], hasMore: Bool)
     func clearComposition()
     func releaseTransientMemory()
+}
+
+public extension InputMethodEngine {
+    func fetchCandidatesPage(page: Int, pageSize: Int) -> (items: [CandidateItem], hasMore: Bool) {
+        let items = fetchCandidates(page: page, pageSize: pageSize)
+        guard page >= 0, pageSize > 0, items.count == pageSize else {
+            return (items, false)
+        }
+        let (nextStart, overflow) = (page + 1).multipliedReportingOverflow(by: pageSize)
+        guard !overflow else { return (items, false) }
+        return (items, !fetchCandidates(page: nextStart, pageSize: 1).isEmpty)
+    }
 }

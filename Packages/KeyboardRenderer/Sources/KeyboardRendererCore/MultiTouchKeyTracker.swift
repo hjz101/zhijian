@@ -231,12 +231,15 @@ public final class MultiTouchKeyTracker {
     }
 
     private func resolve(key: CanvasKeySpec, start: CGPoint, end: CGPoint) -> (action: KeyAction, label: String) {
+        let dx = end.x - start.x
         let dy = end.y - start.y
-        if dy <= -swipeThresholdPt, let swipeUpAction = key.swipeUpAction {
-            return (swipeUpAction, key.swipeUpLabel ?? key.label)
-        }
-        if dy >= swipeThresholdPt, let swipeDownAction = key.swipeDownAction {
-            return (swipeDownAction, key.swipeDownLabel ?? key.label)
+        if abs(dy) > abs(dx) {
+            if dy <= -swipeThresholdPt, let swipeUpAction = key.swipeUpAction {
+                return (swipeUpAction, key.swipeUpLabel ?? key.label)
+            }
+            if dy >= swipeThresholdPt, let swipeDownAction = key.swipeDownAction {
+                return (swipeDownAction, key.swipeDownLabel ?? key.label)
+            }
         }
         return (key.primaryAction, key.label)
     }

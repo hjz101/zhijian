@@ -12,6 +12,7 @@ final class LiveTestSession {
     var cursorOffset: Int = 0
     var preedit: String = ""
     var candidates: [CandidateItem] = []
+    var hasMoreCandidates: Bool = false
     var isChineseActive: Bool = true
     var isShifted: Bool = false
     var isCapsLocked: Bool = false
@@ -82,6 +83,7 @@ final class LiveTestSession {
         coordinator?.clearComposition()
         preedit = ""
         candidates = []
+        hasMoreCandidates = false
         pendingActions.removeAll()
         isEngineReady = false
         warmupFailed = false
@@ -96,6 +98,7 @@ final class LiveTestSession {
         cursorOffset = 0
         preedit = ""
         candidates = []
+        hasMoreCandidates = false
         pendingActions.removeAll()
     }
 
@@ -149,6 +152,11 @@ final class LiveTestSession {
     func selectCandidate(at index: Int) {
         guard isEngineReady, let coordinator else { return }
         apply(coordinator.selectCandidate(at: index))
+    }
+
+    func loadMoreCandidates() {
+        guard isEngineReady, let coordinator else { return }
+        apply(coordinator.loadMoreCandidates(pageSize: 9))
     }
 
     func moveCursor(delta: Int) {
@@ -227,6 +235,7 @@ final class LiveTestSession {
         }
         preedit = output.preedit
         candidates = output.candidates
+        hasMoreCandidates = output.hasMoreCandidates
         isChineseActive = output.isChineseActive
     }
 
@@ -254,6 +263,7 @@ struct FreeCanvasEditorView: View {
 
     @State private var viewModel: EditorViewModel
     @State private var testSession = LiveTestSession()
+    @State private var workspaceWidth: CGFloat = 0
     @Environment(\.dismiss) private var dismiss
 
     init(preset: KeyboardPreset, store: PresetGalleryStore) {
@@ -486,6 +496,7 @@ struct FreeCanvasEditorView: View {
                         isCapsLocked: viewModel.isTestMode ? testSession.isCapsLocked : false,
                         preedit: viewModel.isTestMode ? testSession.preedit : "",
                         candidates: viewModel.isTestMode ? testSession.candidates : [],
+                        hasMoreCandidates: viewModel.isTestMode ? testSession.hasMoreCandidates : false,
                         isChineseActive: viewModel.isTestMode ? testSession.isChineseActive : true,
                         assetResolver: { assetName in
                             viewModel.assetURL(for: assetName)
@@ -499,6 +510,9 @@ struct FreeCanvasEditorView: View {
                         },
                         onSelectCandidate: { index in
                             testSession.selectCandidate(at: index)
+                        },
+                        onRequestMoreCandidates: {
+                            testSession.loadMoreCandidates()
                         },
                         onCursorMove: { delta in
                             testSession.moveCursor(delta: delta)
@@ -526,12 +540,20 @@ struct FreeCanvasEditorView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            workspaceWidth = newWidth
+        }
         .frame(height: canvasWorkspaceHeight(for: virtualTotalHeight))
     }
 
     private func canvasWorkspaceHeight(for virtualTotalHeight: CGFloat) -> CGFloat {
         if viewModel.isLandscapePreview {
-            return max(170, min(virtualTotalHeight * 0.75 + 24, 240))
+            let containerWidth = max(300, workspaceWidth > 0 ? workspaceWidth : 393)
+            let availableWidth = max(1, containerWidth - 16)
+            let scale = min(1.0, availableWidth / 680.0)
+            return max(170, virtualTotalHeight * scale + 24)
         }
         return virtualTotalHeight + 20
     }

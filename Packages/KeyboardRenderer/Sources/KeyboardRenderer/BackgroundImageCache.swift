@@ -34,7 +34,7 @@ public final class BackgroundImageCache: @unchecked Sendable {
     private let contextLock = NSLock()
     private var ciContext: CIContext?
 
-    public init(totalCostLimitBytes: Int = 16 * 1024 * 1024, countLimit: Int = 4) {
+    public init(totalCostLimitBytes: Int = 8 * 1024 * 1024, countLimit: Int = 2) {
         cache.totalCostLimit = max(1, totalCostLimitBytes)
         cache.countLimit = max(1, countLimit)
     }
@@ -52,10 +52,11 @@ public final class BackgroundImageCache: @unchecked Sendable {
             return nil
         }
 
-        let maxDimension = max(1, Int(ceil(max(targetSize.width, targetSize.height) * max(1.0, scale))))
+        let clampedScale = max(1.0, scale)
+        let maxDimension = max(1, Int(ceil(max(targetSize.width, targetSize.height) * clampedScale)))
         let clampedBlur = (blurRadius.isFinite ? min(max(blurRadius, 0.0), 40.0) : 0.0)
         let fileSignature = Self.fileSignature(for: assetURL)
-        let cacheKey = "\(assetURL.standardizedFileURL.path)|\(fileSignature)|\(maxDimension)|\(String(format: "%.1f", clampedBlur))" as NSString
+        let cacheKey = "\(assetURL.standardizedFileURL.path)|\(fileSignature)|\(maxDimension)|\(String(format: "%.1f", clampedScale))|\(String(format: "%.1f", clampedBlur))" as NSString
 
         if let cached = cache.object(forKey: cacheKey) {
             return cached
@@ -79,11 +80,11 @@ public final class BackgroundImageCache: @unchecked Sendable {
         }
 
         if clampedBlur > 0.05,
-           let blurred = applyGaussianBlur(to: cgImage, radius: clampedBlur) {
+           let blurred = applyGaussianBlur(to: cgImage, radius: clampedBlur * Double(clampedScale)) {
             cgImage = blurred
         }
 
-        let image = UIImage(cgImage: cgImage, scale: max(1.0, scale), orientation: .up)
+        let image = UIImage(cgImage: cgImage, scale: clampedScale, orientation: .up)
         let cost = max(1, cgImage.bytesPerRow * cgImage.height)
         cache.setObject(image, forKey: cacheKey, cost: cost)
         return image

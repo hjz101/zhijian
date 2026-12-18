@@ -216,11 +216,11 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.draft.canvas.portraitHeight, 320)
     }
 
-    func testSetBackgroundImageDownsamples4000x3000ToAtMost1290pxAnd1MB() throws {
+    func testSetBackgroundImageDownsamples4000x3000ToAtMost1290pxAnd1MB() async throws {
         let largeImageData = try makeLargeTestImageData(width: 4000, height: 3000)
         let viewModel = EditorViewModel(preset: StarterTemplates.standard26Key())
 
-        try viewModel.setBackgroundImage(largeImageData, forLight: true)
+        try await viewModel.setBackgroundImage(largeImageData, forLight: true)
 
         guard case let .image(assetName, _, _, _) = viewModel.draft.skin.light.background else {
             return XCTFail("Expected light background to become .image")

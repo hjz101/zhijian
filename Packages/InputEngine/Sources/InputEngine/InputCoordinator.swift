@@ -36,6 +36,7 @@ public final class InputCoordinator {
     private var currentPreedit: String = ""
     private var currentCandidates: [CandidateItem] = []
     private var hasMoreCandidates: Bool = false
+    private var currentPage: Int = 0
 
     public var isChineseActive: Bool {
         get { engine.isChineseActive }
@@ -116,11 +117,38 @@ public final class InputCoordinator {
         engine.fetchCandidates(page: page, pageSize: pageSize)
     }
 
+    public func loadMoreCandidates(pageSize: Int = 9) -> CoordinatorOutput {
+        guard !isAsciiContext,
+              engine.isChineseActive,
+              !currentPreedit.isEmpty,
+              hasMoreCandidates,
+              pageSize > 0 else {
+            return stateOutput()
+        }
+        let nextPage = currentPage + 1
+        let pageResult = engine.fetchCandidatesPage(page: nextPage, pageSize: pageSize)
+        guard !pageResult.items.isEmpty else {
+            hasMoreCandidates = false
+            return stateOutput()
+        }
+        let existingIndices = Set(currentCandidates.map(\.index))
+        let newItems = pageResult.items.filter { !existingIndices.contains($0.index) }
+        guard !newItems.isEmpty else {
+            hasMoreCandidates = false
+            return stateOutput()
+        }
+        currentPage = nextPage
+        currentCandidates.append(contentsOf: newItems)
+        hasMoreCandidates = pageResult.hasMore
+        return stateOutput()
+    }
+
     public func clearComposition() {
         engine.clearComposition()
         currentPreedit = ""
         currentCandidates = []
         hasMoreCandidates = false
+        currentPage = 0
     }
 
     // MARK: - Private helpers
@@ -147,6 +175,7 @@ public final class InputCoordinator {
             currentPreedit = ""
             currentCandidates = []
             hasMoreCandidates = false
+            currentPage = 0
         }
         combined += literal
         return stateOutput(textToInsert: combined.isEmpty ? nil : combined)
@@ -156,6 +185,7 @@ public final class InputCoordinator {
         currentPreedit = output.preedit
         currentCandidates = output.candidates
         hasMoreCandidates = output.hasMoreCandidates
+        currentPage = 0
         return stateOutput(textToInsert: output.committedText)
     }
 

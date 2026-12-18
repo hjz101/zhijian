@@ -79,6 +79,9 @@ final class KeyboardViewController: UIInputViewController {
             onSelectCandidate: { [weak self] index in
                 self?.handleSelectCandidate(at: index)
             },
+            onRequestMoreCandidates: { [weak self] in
+                self?.handleRequestMoreCandidates()
+            },
             onSelectPreset: { [weak self] id in
                 self?.handleSelectPreset(id: id)
             },
@@ -192,6 +195,8 @@ final class KeyboardViewController: UIInputViewController {
         guard inputEngine == nil, engineWarmupTask == nil else { return }
         guard let sharedDataDir = Bundle(for: Self.self).resourceURL?
             .appendingPathComponent("RimeData", isDirectory: true) else {
+            engineWarmupFailed = true
+            drainPendingKeyActionsAsDirectInput()
             return
         }
         let appSupportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -380,6 +385,11 @@ final class KeyboardViewController: UIInputViewController {
         applyCoordinatorOutput(coordinator.selectCandidate(at: index))
     }
 
+    private func handleRequestMoreCandidates() {
+        guard isEngineReady, let coordinator = inputCoordinator else { return }
+        applyCoordinatorOutput(coordinator.loadMoreCandidates(pageSize: 9))
+    }
+
     private func handleCursorMove(delta: Int) {
         guard delta != 0 else { return }
         textDocumentProxy.adjustTextPosition(byCharacterOffset: delta)
@@ -406,17 +416,22 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView?.updateComposition(
             preedit: output.preedit,
             candidates: output.candidates,
-            isChineseActive: isCurrentKeyboardTypeAscii ? false : output.isChineseActive
+            isChineseActive: isCurrentKeyboardTypeAscii ? false : output.isChineseActive,
+            hasMoreCandidates: output.hasMoreCandidates
         )
     }
 
     // MARK: - Context, Appearance & Haptics
 
     private var isDarkInterface: Bool {
-        if textDocumentProxy.keyboardAppearance == .dark {
+        switch textDocumentProxy.keyboardAppearance {
+        case .dark:
             return true
+        case .light:
+            return false
+        default:
+            return traitCollection.userInterfaceStyle == .dark
         }
-        return traitCollection.userInterfaceStyle == .dark
     }
 
     private var isCurrentKeyboardTypeAscii: Bool {
