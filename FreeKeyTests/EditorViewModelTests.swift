@@ -118,6 +118,52 @@ final class EditorViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.overlappingKeyIDs.contains(other.id))
     }
 
+    func testSelectingAnotherKeyMidTransformEndsPreviousGesture() throws {
+        var preset = StarterTemplates.standard26Key()
+        let firstKey = CanvasKeySpec(
+            id: UUID(),
+            frame: NormalizedRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2),
+            label: "1",
+            primaryAction: .character("1")
+        )
+        let secondKey = CanvasKeySpec(
+            id: UUID(),
+            frame: NormalizedRect(x: 0.6, y: 0.5, width: 0.2, height: 0.2),
+            label: "2",
+            primaryAction: .character("2")
+        )
+        preset.layers[.main] = KeyLayer(id: .main, keys: [firstKey, secondKey])
+
+        let viewModel = EditorViewModel(preset: preset)
+        let canvasSize = CGSize(width: 400, height: 200)
+        viewModel.magneticSnapEnabled = false
+        viewModel.selectedKeyID = firstKey.id
+
+        // Start dragging firstKey, then simulate cancelled drag followed by tapping secondKey.
+        viewModel.beginKeyTransform()
+        viewModel.moveSelectedKey(translation: CGSize(width: 40, height: 20), canvasSize: canvasSize)
+        viewModel.selectKey(at: CGPoint(x: 280, y: 120), in: canvasSize)
+        XCTAssertEqual(viewModel.selectedKeyID, secondKey.id)
+
+        // Dragging secondKey must use secondKey's own frame, not firstKey's stale gestureInitialFrame.
+        viewModel.beginKeyTransform()
+        viewModel.moveSelectedKey(translation: CGSize(width: 20, height: 10), canvasSize: canvasSize)
+        viewModel.endKeyTransform()
+
+        let movedSecond = try XCTUnwrap(viewModel.selectedKey?.frame)
+        XCTAssertEqual(movedSecond.x, 0.65, accuracy: 1e-6)
+        XCTAssertEqual(movedSecond.y, 0.55, accuracy: 1e-6)
+        XCTAssertEqual(movedSecond.width, 0.2, accuracy: 1e-6)
+        XCTAssertEqual(movedSecond.height, 0.2, accuracy: 1e-6)
+
+        // Undo reverts secondKey move cleanly without losing firstKey's earlier move.
+        viewModel.undo()
+        XCTAssertEqual(viewModel.selectedKey?.frame, secondKey.frame)
+        let firstAfterUndo = try XCTUnwrap(viewModel.draft.layers[.main]?.keys.first { $0.id == firstKey.id }?.frame)
+        XCTAssertEqual(firstAfterUndo.x, 0.2, accuracy: 1e-6)
+        XCTAssertEqual(firstAfterUndo.y, 0.2, accuracy: 1e-6)
+    }
+
     func testAddAndDeleteCustomKeyAreUndoable() throws {
         let preset = StarterTemplates.standard26Key()
         let initialCount = preset.layers[.main]?.keys.count ?? 0

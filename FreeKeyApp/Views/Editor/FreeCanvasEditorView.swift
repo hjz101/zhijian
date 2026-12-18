@@ -187,6 +187,9 @@ final class LiveTestSession {
         guard let coordinator else { return }
         let queued = pendingActions
         pendingActions.removeAll()
+        // Derive starting language from final UI state so clearText() dropping a queued toggle stays in sync.
+        let toggleCount = queued.reduce(0) { $0 + ($1 == .toggleLanguage ? 1 : 0) }
+        coordinator.isChineseActive = toggleCount.isMultiple(of: 2) ? isChineseActive : !isChineseActive
         for action in queued {
             apply(coordinator.handle(action))
         }
@@ -585,8 +588,11 @@ struct FreeCanvasEditorView: View {
 /// Transparent gesture layer above `keyAreaFrame` providing tap-to-select, drag-to-move,
 /// 8-handle resize, cyan alignment guides, and orange overlap outlines.
 private struct CanvasEditOverlay: View {
+    private static let canvasCoordinateSpace = "freekeyCanvas"
+
     @Bindable var viewModel: EditorViewModel
     let canvasSize: CGSize
+    @GestureState private var isDraggingKey = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -646,7 +652,10 @@ private struct CanvasEditOverlay: View {
                     .position(x: rect.midX, y: rect.midY)
                     .contentShape(Rectangle())
                     .gesture(
-                        DragGesture(minimumDistance: 1)
+                        DragGesture(minimumDistance: 2)
+                            .updating($isDraggingKey) { _, state, _ in
+                                state = true
+                            }
                             .onChanged { value in
                                 viewModel.beginKeyTransform()
                                 viewModel.moveSelectedKey(translation: value.translation, canvasSize: canvasSize)
@@ -654,6 +663,12 @@ private struct CanvasEditOverlay: View {
                             .onEnded { _ in
                                 viewModel.endKeyTransform()
                             }
+                            .exclusively(
+                                before: SpatialTapGesture(coordinateSpace: .named(Self.canvasCoordinateSpace))
+                                    .onEnded { value in
+                                        viewModel.selectKey(at: value.location, in: canvasSize)
+                                    }
+                            )
                     )
 
                 ForEach(ResizeHandle.allCases, id: \.self) { handle in
@@ -669,6 +684,9 @@ private struct CanvasEditOverlay: View {
                         .position(point)
                         .highPriorityGesture(
                             DragGesture(minimumDistance: 0)
+                                .updating($isDraggingKey) { _, state, _ in
+                                    state = true
+                                }
                                 .onChanged { value in
                                     viewModel.beginKeyTransform()
                                     viewModel.resizeSelectedKey(
@@ -682,6 +700,12 @@ private struct CanvasEditOverlay: View {
                                 }
                         )
                 }
+            }
+        }
+        .coordinateSpace(name: Self.canvasCoordinateSpace)
+        .onChange(of: isDraggingKey) { _, dragging in
+            if !dragging {
+                viewModel.endKeyTransform()
             }
         }
     }

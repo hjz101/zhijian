@@ -122,6 +122,7 @@ final class EditorViewModel {
     }
 
     func selectKey(at point: CGPoint, in canvasSize: CGSize) {
+        endKeyTransform()
         let hit = HitTestEngine.hitKey(
             at: point,
             in: canvasSize,
