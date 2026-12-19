@@ -105,7 +105,7 @@ final class KeyboardViewController: UIInputViewController {
             preset: currentPreset,
             activeLayer: .main,
             isDarkAppearance: isDarkInterface,
-            needsInputModeSwitchKey: needsInputModeSwitchKey,
+            needsInputModeSwitchKey: false,
             renderMode: .interactive,
             assetResolver: { [weak self] assetName in
                 guard let self, let store = self.presetStore else { return nil }
@@ -184,7 +184,10 @@ final class KeyboardViewController: UIInputViewController {
 
         keyboardView = canvasView
         heightConstraint = height
-        lastDocumentIdentifier = textDocumentProxy.documentIdentifier
+        // Do not read `textDocumentProxy.documentIdentifier` in `viewDidLoad()`:
+        // before the host XPC connection is established, UIKit's ObjC getter can return nil
+        // despite its `nonnull` header annotation, crashing Swift's UUID bridge with SIGTRAP.
+        lastDocumentIdentifier = nil
 
         syncInputContext()
         syncFeedbackView()
@@ -216,8 +219,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func textDidChange(_ textInput: (any UITextInput)?) {
         super.textDidChange(textInput)
-        let currentDocID = textDocumentProxy.documentIdentifier
-        if lastDocumentIdentifier != currentDocID {
+        let currentDocID = safeDocumentIdentifier()
+        if let currentDocID, lastDocumentIdentifier != currentDocID {
             lastDocumentIdentifier = currentDocID
             swipeDeleteUndoStack.removeAll(keepingCapacity: false)
         }
@@ -225,6 +228,16 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView?.needsInputModeSwitchKey = needsInputModeSwitchKey
         syncInputContext()
         syncFeedbackView()
+    }
+
+    /// Reads `UITextDocumentProxy.documentIdentifier` via KVC so a runtime-nil ObjC `NSUUID`
+    /// never triggers Swift's `UUID._unconditionallyBridgeFromObjectiveC(_:)` SIGTRAP.
+    private func safeDocumentIdentifier() -> UUID? {
+        guard let proxyObj = textDocumentProxy as? NSObject,
+              proxyObj.responds(to: #selector(getter: UITextDocumentProxy.documentIdentifier)) else {
+            return nil
+        }
+        return proxyObj.value(forKey: "documentIdentifier") as? UUID
     }
 
     override func didReceiveMemoryWarning() {
