@@ -29,6 +29,9 @@ public enum KeyAction: Codable, Hashable, Sendable {
     case dismissKeyboard
     case moveCursor(Int)
     case pasteClipboard
+    case toggleOneHanded
+    case openSnippets
+    case openClipboardHistory
 }
 
 /// Canvas rectangle in normalized coordinates `[0, 1]` relative to the key area.

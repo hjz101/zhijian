@@ -175,18 +175,47 @@ public struct FeedbackConfig: Codable, Hashable, Sendable {
         case heavy
     }
 
+    public enum SoundProfile: String, Codable, Hashable, Sendable, CaseIterable {
+        case system
+        case mechanicalClick
+        case mechanicalThock
+        case typewriter
+        case softPop
+
+        public var displayName: String {
+            switch self {
+            case .system: return "系统默认"
+            case .mechanicalClick: return "清脆青轴"
+            case .mechanicalThock: return "麻将闷轴"
+            case .typewriter: return "复古打字机"
+            case .softPop: return "轻柔气泡"
+            }
+        }
+    }
+
     public var hapticEnabled: Bool
     public var hapticStrength: HapticStrength
     public var soundEnabled: Bool
+    public var soundProfile: SoundProfile
 
     public init(
         hapticEnabled: Bool = true,
         hapticStrength: HapticStrength = .light,
-        soundEnabled: Bool = false
+        soundEnabled: Bool = false,
+        soundProfile: SoundProfile = .system
     ) {
         self.hapticEnabled = hapticEnabled
         self.hapticStrength = hapticStrength
         self.soundEnabled = soundEnabled
+        self.soundProfile = soundProfile
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.hapticEnabled = try container.decodeIfPresent(Bool.self, forKey: .hapticEnabled) ?? true
+        self.hapticStrength = try container.decodeIfPresent(HapticStrength.self, forKey: .hapticStrength) ?? .light
+        self.soundEnabled = try container.decodeIfPresent(Bool.self, forKey: .soundEnabled) ?? false
+        self.soundProfile = try container.decodeIfPresent(SoundProfile.self, forKey: .soundProfile) ?? .system
     }
 }
 

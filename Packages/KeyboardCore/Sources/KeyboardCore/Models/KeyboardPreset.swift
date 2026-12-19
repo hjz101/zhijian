@@ -15,9 +15,27 @@ public struct KeyLayer: Codable, Hashable, Sendable {
     }
 }
 
+/// Universal one-handed keyboard docking mode persisted in the extension.
+public enum OneHandedMode: String, Codable, Hashable, Sendable, CaseIterable {
+    case off
+    case left
+    case right
+
+    public var nextCycled: OneHandedMode {
+        switch self {
+        case .off: return .right
+        case .right: return .left
+        case .left: return .off
+        }
+    }
+}
+
 /// Built-in quick button roles available in the fixed top toolbar.
 public enum ToolbarItemKind: String, Codable, Hashable, Sendable, CaseIterable {
     case switchPreset
+    case snippets
+    case clipboardHistory
+    case oneHandedMode
     case toggleLanguage
     case symbolsLayer
     case numbersLayer
@@ -49,6 +67,7 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
         self.action = action
     }
 
+    /// All 10 supported toolbar items (6 enabled by default, 4 disabled by default).
     public static let defaultItems: [ToolbarItemSpec] = [
         ToolbarItemSpec(
             kind: .switchPreset,
@@ -58,25 +77,32 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
             action: .switchPreset
         ),
         ToolbarItemSpec(
+            kind: .snippets,
+            title: "常用语",
+            systemImage: "text.quote",
+            isEnabled: true,
+            action: .openSnippets
+        ),
+        ToolbarItemSpec(
+            kind: .clipboardHistory,
+            title: "剪贴板",
+            systemImage: "list.clipboard",
+            isEnabled: true,
+            action: .openClipboardHistory
+        ),
+        ToolbarItemSpec(
+            kind: .oneHandedMode,
+            title: "单手",
+            systemImage: "hand.point.up.left",
+            isEnabled: true,
+            action: .toggleOneHanded
+        ),
+        ToolbarItemSpec(
             kind: .toggleLanguage,
             title: "中/英",
             systemImage: "character.textbox",
             isEnabled: true,
             action: .toggleLanguage
-        ),
-        ToolbarItemSpec(
-            kind: .symbolsLayer,
-            title: "符号",
-            systemImage: "sparkles",
-            isEnabled: true,
-            action: .switchLayer(.symbols)
-        ),
-        ToolbarItemSpec(
-            kind: .pasteClipboard,
-            title: "粘贴",
-            systemImage: "doc.on.clipboard",
-            isEnabled: true,
-            action: .pasteClipboard
         ),
         ToolbarItemSpec(
             kind: .dismissKeyboard,
@@ -85,7 +111,64 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
             isEnabled: true,
             action: .dismissKeyboard
         ),
+        ToolbarItemSpec(
+            kind: .symbolsLayer,
+            title: "符号",
+            systemImage: "sparkles",
+            isEnabled: false,
+            action: .switchLayer(.symbols)
+        ),
+        ToolbarItemSpec(
+            kind: .numbersLayer,
+            title: "数字",
+            systemImage: "textformat.123",
+            isEnabled: false,
+            action: .switchLayer(.numbers)
+        ),
+        ToolbarItemSpec(
+            kind: .pasteClipboard,
+            title: "粘贴",
+            systemImage: "doc.on.clipboard",
+            isEnabled: false,
+            action: .pasteClipboard
+        ),
+        ToolbarItemSpec(
+            kind: .nextKeyboard,
+            title: "输入法",
+            systemImage: "globe",
+            isEnabled: false,
+            action: .nextKeyboard
+        ),
     ]
+
+    /// Returns a list preserving existing toolbar items and appending any missing `ToolbarItemKind`s as disabled.
+    public static func mergedWithAllKinds(_ existing: [ToolbarItemSpec]) -> [ToolbarItemSpec] {
+        var result = existing
+        let presentKinds = Set(existing.map(\.kind))
+        for item in defaultItems where !presentKinds.contains(item.kind) {
+            var disabled = item
+            disabled.isEnabled = false
+            result.append(disabled)
+        }
+        return result
+    }
+
+    internal static let v11MigratedKinds: [ToolbarItemKind] = [.snippets, .clipboardHistory, .oneHandedMode]
+
+    /// One-time migration for v1.0 presets: appends the 3 new v1.1 toolbar items only if all 3 are absent.
+    internal static func migratingLegacyV10ItemsIfNeeded(_ existing: [ToolbarItemSpec]) -> [ToolbarItemSpec] {
+        let presentKinds = Set(existing.map(\.kind))
+        let hasAnyV11 = v11MigratedKinds.contains { presentKinds.contains($0) }
+        guard !hasAnyV11 else { return existing }
+
+        var result = existing
+        for kind in v11MigratedKinds {
+            if let spec = defaultItems.first(where: { $0.kind == kind }) {
+                result.append(spec)
+            }
+        }
+        return result
+    }
 }
 
 /// Canvas dimensions, hit-testing gap snap radius, and top toolbar settings.
@@ -100,29 +183,35 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
     public var topBarHeight: Double
     public var snapGapRadius: Double
     public var toolbarItems: [ToolbarItemSpec]
+    public var autoHideRedundantGlobe: Bool
 
     public init(
         portraitHeight: Double = 228.0,
         landscapeHeight: Double = 168.0,
         topBarHeight: Double = 56.0,
         snapGapRadius: Double = 12.0,
-        toolbarItems: [ToolbarItemSpec] = ToolbarItemSpec.defaultItems
+        toolbarItems: [ToolbarItemSpec] = ToolbarItemSpec.defaultItems,
+        autoHideRedundantGlobe: Bool = true
     ) {
         self.portraitHeight = portraitHeight
         self.landscapeHeight = landscapeHeight
         self.topBarHeight = topBarHeight
         self.snapGapRadius = snapGapRadius
         self.toolbarItems = toolbarItems
+        self.autoHideRedundantGlobe = autoHideRedundantGlobe
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedItems = try container.decode([ToolbarItemSpec].self, forKey: .toolbarItems)
+        let migratedItems = ToolbarItemSpec.migratingLegacyV10ItemsIfNeeded(decodedItems)
         let raw = CanvasConfig(
             portraitHeight: try container.decode(Double.self, forKey: .portraitHeight),
             landscapeHeight: try container.decode(Double.self, forKey: .landscapeHeight),
             topBarHeight: try container.decode(Double.self, forKey: .topBarHeight),
             snapGapRadius: try container.decode(Double.self, forKey: .snapGapRadius),
-            toolbarItems: try container.decode([ToolbarItemSpec].self, forKey: .toolbarItems)
+            toolbarItems: migratedItems,
+            autoHideRedundantGlobe: try container.decodeIfPresent(Bool.self, forKey: .autoHideRedundantGlobe) ?? true
         )
         self = raw.sanitized()
     }
@@ -133,7 +222,8 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
             landscapeHeight: landscapeHeight.clamped(to: Self.landscapeHeightRange, fallback: 168.0),
             topBarHeight: topBarHeight.clamped(to: Self.topBarHeightRange, fallback: 56.0),
             snapGapRadius: snapGapRadius.clamped(to: Self.snapGapRadiusRange, fallback: 12.0),
-            toolbarItems: toolbarItems
+            toolbarItems: toolbarItems,
+            autoHideRedundantGlobe: autoHideRedundantGlobe
         )
     }
 }
