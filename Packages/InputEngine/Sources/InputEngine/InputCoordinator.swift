@@ -50,6 +50,7 @@ public final class InputCoordinator {
 
     public var enableEmojiCandidates: Bool = true
     public var autoPairPunctuation: Bool = true
+    public var geometricErrorCorrectionEnabled: Bool = false
     public var traditionalChineseEnabled: Bool = false {
         didSet {
             if traditionalChineseEnabled != oldValue, !currentPreedit.isEmpty {
@@ -117,7 +118,7 @@ public final class InputCoordinator {
         return ok
     }
 
-    public func handle(_ action: KeyAction) -> CoordinatorOutput {
+    public func handle(_ action: KeyAction, alternativeCharacters: [String] = []) -> CoordinatorOutput {
         // Handle active inline calculator session first.
         if calculatorBuffer != nil {
             return handleInCalculatorMode(action)
@@ -152,7 +153,37 @@ public final class InputCoordinator {
                 if ch.isLetter || ch.isNumber {
                     rawInputBuffer.append(ch.lowercased())
                 }
-                let output = apply(engine.processKey(.ascii(ch)))
+                var engineOutput = engine.processKey(.ascii(ch))
+                if geometricErrorCorrectionEnabled,
+                   ch.isLetter,
+                   !alternativeCharacters.isEmpty,
+                   engine.activeSchemaId == BuiltinRimeSchema.pinyin.rawValue,
+                   engineOutput.candidates.isEmpty,
+                   !engineOutput.preedit.isEmpty,
+                   engineOutput.committedText == nil {
+                    var corrected = false
+                    for alt in alternativeCharacters.prefix(3) {
+                        guard alt.count == 1, let altChar = alt.first, altChar.isASCII, altChar.isLetter else {
+                            continue
+                        }
+                        _ = engine.processKey(.backspace)
+                        let altOut = engine.processKey(.ascii(altChar))
+                        if !altOut.candidates.isEmpty {
+                            if !rawInputBuffer.isEmpty {
+                                rawInputBuffer.removeLast()
+                            }
+                            rawInputBuffer.append(altChar.lowercased())
+                            engineOutput = altOut
+                            corrected = true
+                            break
+                        }
+                    }
+                    if !corrected {
+                        _ = engine.processKey(.backspace)
+                        engineOutput = engine.processKey(.ascii(ch))
+                    }
+                }
+                let output = apply(engineOutput)
                 if wasEmpty && output.preedit.isEmpty, let committed = output.textToInsert {
                     return maybeAutoPairOutput(for: committed)
                 }
@@ -234,7 +265,9 @@ public final class InputCoordinator {
              .openClipboardHistory,
              .openEmojiPanel,
              .cycleInputSchema,
-             .toggleTrackpad:
+             .toggleTrackpad,
+             .openTextEditPanel,
+             .toggleFloatingMode:
             return stateOutput()
         }
     }

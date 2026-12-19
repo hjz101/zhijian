@@ -47,6 +47,8 @@
 	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描其他 FreeKey 用户分享的键盘方案二维码。</string>
+	<key>NSContactsUsageDescription</key>
+	<string>用于将您通讯录中的中文联系人姓名转换为拼音快捷词条，仅读取姓名，不读取电话或地址，纯本地存储。</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

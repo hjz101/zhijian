@@ -47,6 +47,8 @@ public enum ToolbarItemKind: String, Codable, Hashable, Sendable, CaseIterable {
     case trackpad
     case traditionalChinese
     case unicodeFont
+    case textEdit
+    case floatingMode
 }
 
 /// Configuration for a shortcut button shown on the idle top bar.
@@ -179,6 +181,20 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
             isEnabled: false,
             action: .cycleUnicodeFontStyle
         ),
+        ToolbarItemSpec(
+            kind: .textEdit,
+            title: "编辑",
+            systemImage: "text.cursor",
+            isEnabled: false,
+            action: .openTextEditPanel
+        ),
+        ToolbarItemSpec(
+            kind: .floatingMode,
+            title: "悬浮",
+            systemImage: "rectangle.on.rectangle",
+            isEnabled: false,
+            action: .toggleFloatingMode
+        ),
     ]
 
     /// Returns a list preserving existing toolbar items and appending any missing `ToolbarItemKind`s as disabled.
@@ -232,6 +248,7 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
     public var autoSpaceBetweenCJKAndASCII: Bool
     public var traditionalChineseEnabled: Bool
     public var unicodeFontStyle: UnicodeFontStyle
+    public var geometricErrorCorrectionEnabled: Bool
 
     public init(
         portraitHeight: Double = 228.0,
@@ -247,7 +264,8 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
         fuzzyPinyin: FuzzyPinyinConfig = FuzzyPinyinConfig(),
         autoSpaceBetweenCJKAndASCII: Bool = false,
         traditionalChineseEnabled: Bool = false,
-        unicodeFontStyle: UnicodeFontStyle = .normal
+        unicodeFontStyle: UnicodeFontStyle = .normal,
+        geometricErrorCorrectionEnabled: Bool = false
     ) {
         self.portraitHeight = portraitHeight
         self.landscapeHeight = landscapeHeight
@@ -263,6 +281,7 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
         self.autoSpaceBetweenCJKAndASCII = autoSpaceBetweenCJKAndASCII
         self.traditionalChineseEnabled = traditionalChineseEnabled
         self.unicodeFontStyle = unicodeFontStyle
+        self.geometricErrorCorrectionEnabled = geometricErrorCorrectionEnabled
     }
 
     public init(from decoder: any Decoder) throws {
@@ -283,7 +302,8 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
             fuzzyPinyin: try container.decodeIfPresent(FuzzyPinyinConfig.self, forKey: .fuzzyPinyin) ?? FuzzyPinyinConfig(),
             autoSpaceBetweenCJKAndASCII: try container.decodeIfPresent(Bool.self, forKey: .autoSpaceBetweenCJKAndASCII) ?? false,
             traditionalChineseEnabled: try container.decodeIfPresent(Bool.self, forKey: .traditionalChineseEnabled) ?? false,
-            unicodeFontStyle: try container.decodeIfPresent(UnicodeFontStyle.self, forKey: .unicodeFontStyle) ?? .normal
+            unicodeFontStyle: try container.decodeIfPresent(UnicodeFontStyle.self, forKey: .unicodeFontStyle) ?? .normal,
+            geometricErrorCorrectionEnabled: try container.decodeIfPresent(Bool.self, forKey: .geometricErrorCorrectionEnabled) ?? false
         )
         self = raw.sanitized()
     }
@@ -304,7 +324,8 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
             fuzzyPinyin: fuzzyPinyin,
             autoSpaceBetweenCJKAndASCII: autoSpaceBetweenCJKAndASCII,
             traditionalChineseEnabled: traditionalChineseEnabled,
-            unicodeFontStyle: unicodeFontStyle
+            unicodeFontStyle: unicodeFontStyle,
+            geometricErrorCorrectionEnabled: geometricErrorCorrectionEnabled
         )
     }
 }

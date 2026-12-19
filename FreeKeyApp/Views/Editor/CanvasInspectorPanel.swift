@@ -167,6 +167,23 @@ struct CanvasInspectorPanel: View {
                         }
                     }
 
+                    Toggle(
+                        isOn: Binding(
+                            get: { viewModel.draft.canvas.geometricErrorCorrectionEnabled },
+                            set: { enabled in
+                                viewModel.mutateDraft { $0.canvas.geometricErrorCorrectionEnabled = enabled }
+                            }
+                        )
+                    ) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自由画布几何邻键容错纠错")
+                                .font(.subheadline)
+                            Text("全拼模式下边缘误触且主字母无候选时，自动回退邻近键位纠错")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
                     HStack {
                         Text("花样 Unicode 字体")
                             .font(.subheadline)
