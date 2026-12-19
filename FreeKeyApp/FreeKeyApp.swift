@@ -9,7 +9,11 @@ struct FreeKeyApp: App {
         WindowGroup {
             GalleryView(store: galleryStore)
                 .onOpenURL { url in
-                    _ = try? galleryStore.importKBPack(from: url)
+                    if url.pathExtension.lowercased() == "freekeybackup" {
+                        galleryStore.pendingBackupURL = url
+                    } else {
+                        _ = try? galleryStore.importKBPack(from: url)
+                    }
                 }
         }
     }

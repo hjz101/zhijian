@@ -18,6 +18,16 @@
 				<string>com.freekey.kbpack</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>FreeKey Full Backup</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.freekey.backup</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
@@ -35,6 +45,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
+	<key>NSCameraUsageDescription</key>
+	<string>用于扫描其他 FreeKey 用户分享的键盘方案二维码。</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>
@@ -71,6 +83,28 @@
 				<key>public.mime-type</key>
 				<array>
 					<string>application/vnd.freekey.kbpack</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.zip-archive</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>FreeKey Full Backup</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.freekey.backup</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>freekeybackup</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/vnd.freekey.backup</string>
 				</array>
 			</dict>
 		</dict>

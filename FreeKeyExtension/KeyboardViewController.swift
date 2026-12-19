@@ -619,6 +619,34 @@ final class KeyboardViewController: UIInputViewController {
                 forwardToEngineOrQueue(.insertText(rawText))
             }
 
+        case .macro(let steps):
+            swipeDeleteUndoStack.removeAll(keepingCapacity: false)
+            if isEngineReady, let coordinator = inputCoordinator, coordinator.hasActiveComposition {
+                applyCoordinatorOutput(coordinator.handle(.macro(steps)))
+            }
+            let plan = MacroExecutor.buildPlan(
+                steps: steps,
+                clipboardTextProvider: { [weak self] in
+                    guard let self, self.hasFullAccess else { return nil }
+                    return UIPasteboard.general.string
+                }
+            )
+            for operation in plan.operations {
+                switch operation {
+                case .insertText(let text):
+                    textDocumentProxy.insertText(text)
+                case .deleteBackward(let count):
+                    for _ in 0..<count {
+                        textDocumentProxy.deleteBackward()
+                    }
+                case .moveCursor(let offset):
+                    textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
+                }
+            }
+            if plan.missingClipboardForTemplate {
+                keyboardView?.showTransientBanner("需开启完全访问才能使用 {{clipboard}} 模板")
+            }
+
         case .backspace, .space, .enter:
             swipeDeleteUndoStack.removeAll(keepingCapacity: false)
             forwardToEngineOrQueue(action)

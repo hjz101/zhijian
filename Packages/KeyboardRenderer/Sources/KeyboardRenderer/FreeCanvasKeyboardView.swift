@@ -1409,7 +1409,7 @@ public final class FreeCanvasKeyboardView: UIView {
         switch action {
         case .character, .insertText, .space:
             return false
-        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard, .toggleOneHanded, .openSnippets, .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad:
+        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard, .toggleOneHanded, .openSnippets, .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad, .macro:
             return true
         }
     }

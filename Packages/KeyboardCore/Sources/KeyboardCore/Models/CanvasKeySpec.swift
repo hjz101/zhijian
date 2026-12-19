@@ -29,6 +29,50 @@ public enum KeyShape: String, Codable, Hashable, Sendable, CaseIterable {
     }
 }
 
+/// One atomic step in a multi-step macro key action.
+public enum MacroStep: Codable, Hashable, Sendable {
+    public static let maxStepCount = 16
+    public static let maxSingleTextLength = 1_000
+    public static let maxTotalTextLength = 4_000
+    public static let maxCursorOffset = 200
+    public static let maxDeleteCount = 50
+
+    case insertText(String)
+    case moveCursor(Int)
+    case deleteBackward(Int)
+    case enter
+
+    /// Sanitizes an array of macro steps: caps step count, clamps offsets/deletes, and bounds total text length.
+    public static func sanitizedSteps(_ steps: [MacroStep]) -> [MacroStep] {
+        var result: [MacroStep] = []
+        result.reserveCapacity(min(steps.count, maxStepCount))
+        var remainingTextChars = maxTotalTextLength
+
+        for step in steps {
+            if result.count >= maxStepCount { break }
+            switch step {
+            case .insertText(let raw):
+                guard !raw.isEmpty, remainingTextChars > 0 else { continue }
+                let limit = min(maxSingleTextLength, remainingTextChars)
+                let bounded = String(raw.prefix(limit))
+                remainingTextChars -= bounded.count
+                result.append(.insertText(bounded))
+            case .moveCursor(let offset):
+                guard offset != 0 else { continue }
+                let clamped = min(max(offset, -maxCursorOffset), maxCursorOffset)
+                result.append(.moveCursor(clamped))
+            case .deleteBackward(let count):
+                guard count > 0 else { continue }
+                let clamped = min(max(count, 1), maxDeleteCount)
+                result.append(.deleteBackward(clamped))
+            case .enter:
+                result.append(.enter)
+            }
+        }
+        return result
+    }
+}
+
 /// Action executed by a key on tap, swipe, or long press.
 public enum KeyAction: Codable, Hashable, Sendable {
     case character(String)
@@ -50,6 +94,16 @@ public enum KeyAction: Codable, Hashable, Sendable {
     case openEmojiPanel
     case cycleInputSchema
     case toggleTrackpad
+    case macro([MacroStep])
+
+    public func sanitized() -> KeyAction {
+        switch self {
+        case .macro(let steps):
+            return .macro(MacroStep.sanitizedSteps(steps))
+        default:
+            return self
+        }
+    }
 }
 
 /// Canvas rectangle in normalized coordinates `[0, 1]` relative to the key area.
@@ -277,12 +331,12 @@ public struct CanvasKeySpec: Codable, Hashable, Sendable, Identifiable {
             swipeDownLabel: swipeDownLabel,
             swipeLeftLabel: swipeLeftLabel,
             swipeRightLabel: swipeRightLabel,
-            primaryAction: primaryAction,
-            swipeUpAction: swipeUpAction,
-            swipeDownAction: swipeDownAction,
-            swipeLeftAction: swipeLeftAction,
-            swipeRightAction: swipeRightAction,
-            longPressAction: longPressAction,
+            primaryAction: primaryAction.sanitized(),
+            swipeUpAction: swipeUpAction?.sanitized(),
+            swipeDownAction: swipeDownAction?.sanitized(),
+            swipeLeftAction: swipeLeftAction?.sanitized(),
+            swipeRightAction: swipeRightAction?.sanitized(),
+            longPressAction: longPressAction?.sanitized(),
             longPressCandidates: cleanCandidates,
             symbolName: cleanSymbol,
             styleOverride: styleOverride?.sanitized()

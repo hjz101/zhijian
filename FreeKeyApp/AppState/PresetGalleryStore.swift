@@ -5,9 +5,17 @@ import UniformTypeIdentifiers
 
 extension UTType {
     static let kbpack = UTType(exportedAs: "com.freekey.kbpack")
+    static let freeKeyBackup = UTType(exportedAs: "com.freekey.backup")
 }
 
-/// Manages the user's keyboard preset library, App Group sync, and `.kbpack` sharing/import.
+struct WorkspaceInventory: Equatable, Sendable {
+    var presetCount: Int
+    var snippetCount: Int
+    var customPhraseCount: Int
+    var rimePackCount: Int
+}
+
+/// Manages the user's keyboard preset library, App Group sync, `.kbpack` / `FK1:` sharing, and offline `.freekeybackup`.
 @MainActor
 @Observable
 final class PresetGalleryStore {
@@ -19,6 +27,11 @@ final class PresetGalleryStore {
     private(set) var appliedPresetId: UUID?
     var lastErrorMessage: String?
     var lastImportedPresetName: String?
+    var pendingBackupURL: URL?
+
+    var rootDirectory: URL {
+        libraryStore.rootDirectory
+    }
 
     init(libraryStore: PresetLibraryStore) {
         self.libraryStore = libraryStore
@@ -188,6 +201,109 @@ final class PresetGalleryStore {
         }
     }
 
+    // MARK: - v1.4 Compact Share Code (`FK1:`)
+
+    func exportShareCode(id: UUID) throws -> String {
+        lastErrorMessage = nil
+        guard let preset = presets.first(where: { $0.id == id }) ?? libraryStore.loadPreset(id: id) else {
+            let error = CocoaError(.fileNoSuchFile)
+            lastErrorMessage = "找不到要分享的方案。"
+            throw error
+        }
+        do {
+            return try PresetShareCodec.encode(preset)
+        } catch {
+            lastErrorMessage = Self.localizedErrorMessage(for: error)
+            throw error
+        }
+    }
+
+    @discardableResult
+    func importShareCode(_ code: String) throws -> KeyboardPreset {
+        lastErrorMessage = nil
+        do {
+            var imported = try PresetShareCodec.decode(code)
+            imported.id = UUID()
+            imported.updatedAt = Date()
+            try libraryStore.savePreset(imported)
+            reloadFromStore()
+            let saved = presets.first(where: { $0.id == imported.id }) ?? imported
+            lastImportedPresetName = saved.name
+            return saved
+        } catch {
+            lastErrorMessage = Self.localizedErrorMessage(for: error)
+            throw error
+        }
+    }
+
+    // MARK: - v1.4 Offline Full Backup (`.freekeybackup`)
+
+    func workspaceInventory() -> WorkspaceInventory {
+        let snippetStore = SnippetStore(rootDirectory: rootDirectory)
+        let phraseStore = CustomPhraseStore(rootDirectory: rootDirectory)
+        let rimeStore = RimePackStore(rootDirectory: rootDirectory)
+        return WorkspaceInventory(
+            presetCount: presets.count,
+            snippetCount: snippetStore.loadAll().count,
+            customPhraseCount: phraseStore.loadAll().count,
+            rimePackCount: rimeStore.loadIndex().packs.count
+        )
+    }
+
+    func exportFullBackup(includeRimePacks: Bool) throws -> (url: URL, manifest: BackupManifest) {
+        lastErrorMessage = nil
+        let exportDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FreeKeyBackups", isDirectory: true)
+        let destinationURL = exportDir
+            .appendingPathComponent("FreeKeyBackup-\(UUID().uuidString.prefix(8)).freekeybackup", isDirectory: false)
+        do {
+            let manifest = try FullBackupCodec.exportBackup(
+                from: rootDirectory,
+                to: destinationURL,
+                includeRimePacks: includeRimePacks
+            )
+            return (url: destinationURL, manifest: manifest)
+        } catch {
+            lastErrorMessage = Self.localizedErrorMessage(for: error)
+            throw error
+        }
+    }
+
+    func inspectFullBackup(at url: URL) throws -> BackupManifest {
+        lastErrorMessage = nil
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        do {
+            return try FullBackupCodec.inspectBackup(at: url)
+        } catch {
+            lastErrorMessage = Self.localizedErrorMessage(for: error)
+            throw error
+        }
+    }
+
+    @discardableResult
+    func restoreFullBackup(from url: URL, mode: RestoreMode) throws -> RestoreSummary {
+        lastErrorMessage = nil
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        do {
+            let summary = try FullBackupCodec.restoreBackup(from: url, to: rootDirectory, mode: mode)
+            reloadFromStore()
+            return summary
+        } catch {
+            lastErrorMessage = Self.localizedErrorMessage(for: error)
+            throw error
+        }
+    }
+
     func assetURL(presetId: UUID, assetName: String) -> URL {
         libraryStore.assetURL(presetId: presetId, assetName: assetName)
     }
@@ -263,6 +379,38 @@ final class PresetGalleryStore {
                 return "方案包文件已损坏或格式不正确，无法读取。"
             }
         }
-        return "处理方案包失败：\(error.localizedDescription)"
+        if let shareError = error as? PresetShareCodecError {
+            switch shareError {
+            case .invalidPrefix:
+                return "分享码格式无效（必须以 FK1: 开头）。"
+            case .invalidEncoding:
+                return "分享码字符编码损坏，请确认已完整复制。"
+            case .decompressionFailed:
+                return "分享码解压失败，内容可能被截断或篡改。"
+            case .decompressedPayloadTooLarge:
+                return "分享码解压体积超过 256 KB 安全上限，已拒绝导入。"
+            case .invalidPresetPayload:
+                return "分享码内的键盘方案数据无效。"
+            case .unsupportedSchemaVersion:
+                return "该分享码版本不受当前 FreeKey 支持，请更新应用后重试。"
+            }
+        }
+        if let backupError = error as? FullBackupError {
+            switch backupError {
+            case .archiveTooLarge:
+                return "备份文件解压后超过安全体积上限，已拒绝恢复。"
+            case .pathTraversalDetected:
+                return "备份文件包含不安全的路径或符号链接，已拒绝恢复。"
+            case .missingManifest:
+                return "备份文件缺少 backup_manifest.json，无法识别。"
+            case .unsupportedSchemaVersion:
+                return "该备份文件版本不受当前 FreeKey 支持，请更新应用后重试。"
+            case .corruptArchive:
+                return "备份文件已损坏或格式不正确，无法读取。"
+            case .invalidPayload:
+                return "备份文件内的数据格式校验失败，本地数据未受影响。"
+            }
+        }
+        return "处理方案失败：\(error.localizedDescription)"
     }
 }
