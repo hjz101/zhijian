@@ -161,6 +161,12 @@ public final class InputCoordinator {
             }
             return stateOutput()
 
+        case .macro:
+            if !currentPreedit.isEmpty {
+                return commitTopCandidatesAndAppend("")
+            }
+            return stateOutput()
+
         case .shift,
              .switchLayer,
              .switchPreset,
