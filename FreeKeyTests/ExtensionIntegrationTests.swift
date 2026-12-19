@@ -153,6 +153,10 @@ final class ExtensionIntegrationTests: XCTestCase {
         let scrollView = try XCTUnwrap(
             keyboardView.topBarView.subviews.compactMap { $0 as? UIScrollView }.first
         )
+        XCTAssertTrue(scrollView.topEdgeEffect.isHidden)
+        XCTAssertTrue(scrollView.bottomEdgeEffect.isHidden)
+        XCTAssertTrue(scrollView.leftEdgeEffect.isHidden)
+        XCTAssertTrue(scrollView.rightEdgeEffect.isHidden)
         scrollView.setContentOffset(CGPoint(x: 120, y: 0), animated: false)
         XCTAssertGreaterThan(scrollView.contentOffset.x, 0)
 

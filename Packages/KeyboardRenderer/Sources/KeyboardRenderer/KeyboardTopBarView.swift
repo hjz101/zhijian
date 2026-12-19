@@ -110,6 +110,7 @@ public final class PresetSwitcherOverlayView: UIView {
         cardView.addSubview(closeButton)
 
         scrollView.showsVerticalScrollIndicator = true
+        disableScrollEdgeEffects(on: scrollView)
         cardView.addSubview(scrollView)
 
         listStack.axis = .vertical
@@ -332,6 +333,7 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
 
         candidateScrollView.showsHorizontalScrollIndicator = false
         candidateScrollView.alwaysBounceHorizontal = true
+        disableScrollEdgeEffects(on: candidateScrollView)
         candidateScrollView.delegate = self
         addSubview(candidateScrollView)
 
@@ -513,5 +515,16 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
         candidateStack.frame = CGRect(x: 0, y: 0, width: fitSize.width, height: stripH)
         candidateScrollView.contentSize = CGSize(width: fitSize.width, height: stripH)
     }
+}
+
+/// Disables iOS 26 automatic Liquid Glass soft-blur scroll edge effects, which otherwise
+/// blur the entire 38 pt candidate strip and compact overlay list.
+@MainActor
+private func disableScrollEdgeEffects(on scrollView: UIScrollView) {
+    scrollView.contentInsetAdjustmentBehavior = .never
+    scrollView.topEdgeEffect.isHidden = true
+    scrollView.bottomEdgeEffect.isHidden = true
+    scrollView.leftEdgeEffect.isHidden = true
+    scrollView.rightEdgeEffect.isHidden = true
 }
 #endif
