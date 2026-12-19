@@ -7,19 +7,32 @@ public struct CustomPhrase: Codable, Hashable, Sendable, Identifiable {
     public var text: String
     public var priority: Int
     public var updatedAt: Date
+    public var isContactImported: Bool
 
     public init(
         id: UUID = UUID(),
         code: String,
         text: String,
         priority: Int = 100,
-        updatedAt: Date = Date()
+        updatedAt: Date = Date(),
+        isContactImported: Bool = false
     ) {
         self.id = id
         self.code = code
         self.text = text
         self.priority = priority
         self.updatedAt = updatedAt
+        self.isContactImported = isContactImported
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.code = try container.decode(String.self, forKey: .code)
+        self.text = try container.decode(String.self, forKey: .text)
+        self.priority = try container.decode(Int.self, forKey: .priority)
+        self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        self.isContactImported = try container.decodeIfPresent(Bool.self, forKey: .isContactImported) ?? false
     }
 
     public func sanitized() -> CustomPhrase {
@@ -32,7 +45,8 @@ public struct CustomPhrase: Codable, Hashable, Sendable, Identifiable {
             code: String(normalizedCode.prefix(24)),
             text: text,
             priority: max(1, min(priority, 9999)),
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            isContactImported: isContactImported
         )
     }
 }
@@ -119,6 +133,19 @@ public final class CustomPhraseStore: Sendable {
         var items = loadAll()
         items.removeAll { $0.id == id }
         try saveAll(items)
+    }
+
+    /// Removes all phrases previously imported from Contacts, preserving user-created phrases.
+    @discardableResult
+    public func removeContactImported() throws -> Int {
+        var items = loadAll()
+        let before = items.count
+        items.removeAll { $0.isContactImported }
+        let removed = before - items.count
+        if removed > 0 {
+            try saveAll(items)
+        }
+        return removed
     }
 
     private func makeEncoder() -> JSONEncoder {

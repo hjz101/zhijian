@@ -33,7 +33,7 @@ import Testing
 }
 
 @Test func starterTemplatesContainMainSymbolsNumbersLayersAndRequiredKeys() {
-    #expect(StarterTemplates.all.count == 5)
+    #expect(StarterTemplates.all.count == 9)
     for template in StarterTemplates.all {
         #expect(template.layers[.main] != nil)
         #expect(template.layers[.symbols] != nil)
@@ -44,7 +44,7 @@ import Testing
         #expect(actions.contains(.enter))
         #expect(actions.contains(.nextKeyboard))
         #expect(actions.contains(.toggleLanguage))
-        if template.inputModeId != "zh_pinyin_9" {
+        if template.inputModeId != "zh_pinyin_9" && template.inputModeId != "zh_stroke_5" {
             #expect(actions.contains(.shift))
         }
     }
@@ -73,7 +73,7 @@ import Testing
 
 @Test func starterTemplatesHaveSanitizedGeometryAndTopRowNumberSwipes() {
     let ids = Set(StarterTemplates.all.map(\.id))
-    #expect(ids.count == 5)
+    #expect(ids.count == 9)
 
     for template in StarterTemplates.all {
         #expect(template.sanitized() == template)
@@ -88,10 +88,17 @@ import Testing
             }
         }
         let mainKeys = template.layers[.main]!.keys
-        if template.inputModeId == "zh_pinyin_9" {
+        switch template.inputModeId {
+        case "zh_pinyin_9":
             let key2 = mainKeys.first { $0.primaryAction == .character("2") }
             #expect(key2?.swipeUpAction == .insertText("2"))
-        } else {
+        case "zh_pinyin_14", "zh_pinyin_18":
+            let qKey = mainKeys.first { $0.primaryAction == .character("q") }
+            #expect(qKey?.swipeUpAction == .character("w"))
+        case "zh_stroke_5":
+            let hKey = mainKeys.first { $0.primaryAction == .character("h") }
+            #expect(hKey?.label == "一")
+        default:
             let qKey = mainKeys.first { $0.primaryAction == .character("q") }
             let pKey = mainKeys.first { $0.primaryAction == .character("p") }
             #expect(qKey?.swipeUpAction == .insertText("1"))

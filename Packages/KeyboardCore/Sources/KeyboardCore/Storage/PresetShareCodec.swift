@@ -39,6 +39,8 @@ private enum CompactAction: Codable {
         case .macro(let steps): self = .macro(steps)
         case .toggleTraditionalChinese: self = .tag("tc")
         case .cycleUnicodeFontStyle: self = .tag("uf")
+        case .openTextEditPanel: self = .tag("te")
+        case .toggleFloatingMode: self = .tag("fl")
         }
     }
 
@@ -91,6 +93,8 @@ private enum CompactAction: Codable {
             case "tp": return .toggleTrackpad
             case "tc": return .toggleTraditionalChinese
             case "uf": return .cycleUnicodeFontStyle
+            case "te": return .openTextEditPanel
+            case "fl": return .toggleFloatingMode
             default: return .insertText("")
             }
         }
@@ -209,6 +213,7 @@ private struct CompactCanvasConfig: Codable {
     var tc: Bool?
     var uf: UnicodeFontStyle?
     var fp: FuzzyPinyinConfig?
+    var ge: Bool?
 
     init(from config: CanvasConfig) {
         self.ph = Int(config.portraitHeight.rounded())
@@ -225,6 +230,7 @@ private struct CompactCanvasConfig: Codable {
         self.tc = config.traditionalChineseEnabled ? true : nil
         self.uf = config.unicodeFontStyle == .normal ? nil : config.unicodeFontStyle
         self.fp = config.fuzzyPinyin.hasAnyEnabled ? config.fuzzyPinyin : nil
+        self.ge = config.geometricErrorCorrectionEnabled ? true : nil
     }
 
     func toCanvasConfig() -> CanvasConfig {
@@ -258,7 +264,8 @@ private struct CompactCanvasConfig: Codable {
             fuzzyPinyin: fp ?? FuzzyPinyinConfig(),
             autoSpaceBetweenCJKAndASCII: sp ?? false,
             traditionalChineseEnabled: tc ?? false,
-            unicodeFontStyle: uf ?? .normal
+            unicodeFontStyle: uf ?? .normal,
+            geometricErrorCorrectionEnabled: ge ?? false
         ).sanitized()
     }
 }

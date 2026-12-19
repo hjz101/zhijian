@@ -97,6 +97,8 @@ public enum KeyAction: Codable, Hashable, Sendable {
     case macro([MacroStep])
     case toggleTraditionalChinese
     case cycleUnicodeFontStyle
+    case openTextEditPanel
+    case toggleFloatingMode
 
     public func sanitized() -> KeyAction {
         switch self {

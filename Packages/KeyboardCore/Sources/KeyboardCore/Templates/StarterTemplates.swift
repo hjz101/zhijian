@@ -4,13 +4,17 @@ import Foundation
 public enum StarterTemplates {
     private static let referenceDate = Date(timeIntervalSince1970: 1_766_102_400)
 
-    /// All 5 built-in starter templates shipped with FreeKey.
+    /// All 9 built-in starter templates shipped with FreeKey.
     public static let all: [KeyboardPreset] = [
         standard26Key(),
         largeKeyAntiMistouch(),
         oneHandedRight(),
         translucentGlass(),
         t9NineKey(),
+        compact14Key(),
+        compact18Key(),
+        wubi86Reference(),
+        stroke5Key(),
     ]
 
     /// 1. 标准极简 26 键
@@ -832,6 +836,413 @@ public enum StarterTemplates {
         ))
 
         // Row 3 bottom bar: 123, 🌐, 中/英, 空格, 换行
+        let bottomSpec: [(String, KeyAction, Double)] = [
+            ("123", .switchLayer(.numbers), 0.14),
+            ("🌐", .nextKeyboard, 0.12),
+            ("中/英", .toggleLanguage, 0.16),
+            ("空格", .space, 0.36),
+            ("换行", .enter, 0.22),
+        ]
+        let bottomAvail = innerW - Double(bottomSpec.count - 1) * colGap
+        var bx = sideMargin
+        for item in bottomSpec {
+            let w = bottomAvail * item.2
+            keys.append(CanvasKeySpec(
+                id: nextID(),
+                frame: NormalizedRect(x: bx, y: rowY(3), width: w, height: rowH),
+                label: item.0,
+                primaryAction: item.1
+            ))
+            bx += w + colGap
+        }
+
+        return KeyLayer(id: .main, keys: keys)
+    }
+
+    /// 6. 双字母 14 键（大键抗误触，点按主字母、上滑次字母）
+    public static func compact14Key() -> KeyboardPreset {
+        let base = largeKeyAntiMistouch()
+        return KeyboardPreset(
+            schemaVersion: KeyboardPreset.currentSchemaVersion,
+            id: UUID(uuidString: "11111111-1111-1111-1111-111111111106")!,
+            name: "双字母 14 键",
+            updatedAt: referenceDate,
+            inputModeId: "zh_pinyin_14",
+            canvas: CanvasConfig(
+                portraitHeight: 248,
+                landscapeHeight: 176,
+                topBarHeight: 56,
+                snapGapRadius: 14
+            ),
+            layers: [
+                .main: makeCompact14MainLayer(templateIndex: 6),
+                .symbols: makeSymbolsLayer(templateIndex: 6),
+                .numbers: makeNumbersLayer(templateIndex: 6),
+            ],
+            skin: base.skin
+        )
+    }
+
+    /// 7. 紧凑 18 键（高频单字母 + 低频双字母合并）
+    public static func compact18Key() -> KeyboardPreset {
+        let base = standard26Key()
+        return KeyboardPreset(
+            schemaVersion: KeyboardPreset.currentSchemaVersion,
+            id: UUID(uuidString: "11111111-1111-1111-1111-111111111107")!,
+            name: "紧凑 18 键",
+            updatedAt: referenceDate,
+            inputModeId: "zh_pinyin_18",
+            canvas: CanvasConfig(
+                portraitHeight: 242,
+                landscapeHeight: 172,
+                topBarHeight: 56,
+                snapGapRadius: 14
+            ),
+            layers: [
+                .main: makeCompact18MainLayer(templateIndex: 7),
+                .symbols: makeSymbolsLayer(templateIndex: 7),
+                .numbers: makeNumbersLayer(templateIndex: 7),
+            ],
+            skin: base.skin
+        )
+    }
+
+    /// 8. 五笔 86 / 音形参考（26 键带字根角标，可配外部五笔/仓颉/音形 Rime 词库）
+    public static func wubi86Reference() -> KeyboardPreset {
+        let base = standard26Key()
+        return KeyboardPreset(
+            schemaVersion: KeyboardPreset.currentSchemaVersion,
+            id: UUID(uuidString: "11111111-1111-1111-1111-111111111108")!,
+            name: "五笔 86 / 音形参考",
+            updatedAt: referenceDate,
+            inputModeId: "zh_wubi_86",
+            canvas: CanvasConfig(
+                portraitHeight: 236,
+                landscapeHeight: 172,
+                topBarHeight: 56,
+                snapGapRadius: 12
+            ),
+            layers: [
+                .main: makeWubi86MainLayer(templateIndex: 8),
+                .symbols: makeSymbolsLayer(templateIndex: 8),
+                .numbers: makeNumbersLayer(templateIndex: 8),
+            ],
+            skin: base.skin
+        )
+    }
+
+    /// 9. 五笔画 5 键（一丨丿丶乙，适配笔画 Rime 方案）
+    public static func stroke5Key() -> KeyboardPreset {
+        let base = largeKeyAntiMistouch()
+        return KeyboardPreset(
+            schemaVersion: KeyboardPreset.currentSchemaVersion,
+            id: UUID(uuidString: "11111111-1111-1111-1111-111111111109")!,
+            name: "五笔画 5 键",
+            updatedAt: referenceDate,
+            inputModeId: "zh_stroke_5",
+            canvas: CanvasConfig(
+                portraitHeight: 244,
+                landscapeHeight: 176,
+                topBarHeight: 56,
+                snapGapRadius: 12
+            ),
+            layers: [
+                .main: makeStroke5MainLayer(templateIndex: 9),
+                .symbols: makeSymbolsLayer(templateIndex: 9),
+                .numbers: makeNumbersLayer(templateIndex: 9),
+            ],
+            skin: base.skin
+        )
+    }
+
+    private static func makeCompact14MainLayer(templateIndex: Int) -> KeyLayer {
+        var keys: [CanvasKeySpec] = []
+        var seq = 1
+        func nextID() -> UUID {
+            defer { seq += 1 }
+            return makeKeyID(templateIndex: templateIndex, layer: .main, index: seq)
+        }
+
+        let sideMargin = 0.014
+        let topMargin = 0.02
+        let colGap = 0.014
+        let rowGap = 0.024
+        let innerW = 1.0 - 2.0 * sideMargin
+        let rowH = (1.0 - 2.0 * topMargin - 3.0 * rowGap) / 4.0
+        func rowY(_ row: Int) -> Double { topMargin + Double(row) * (rowH + rowGap) }
+
+        let row0: [(String, String, String?)] = [
+            ("Q W", "q", "w"), ("E R", "e", "r"), ("T Y", "t", "y"),
+            ("U I", "u", "i"), ("O P", "o", "p"),
+        ]
+        let w5 = (innerW - 4.0 * colGap) / 5.0
+        for (col, item) in row0.enumerated() {
+            let x = sideMargin + Double(col) * (w5 + colGap)
+            keys.append(CanvasKeySpec(
+                id: nextID(),
+                frame: NormalizedRect(x: x, y: rowY(0), width: w5, height: rowH),
+                label: item.0,
+                swipeUpLabel: item.2?.uppercased(),
+                primaryAction: .character(item.1),
+                swipeUpAction: item.2.map { .character($0) }
+            ))
+        }
+
+        let row1: [(String, String, String?)] = [
+            ("A S", "a", "s"), ("D F", "d", "f"), ("G H", "g", "h"),
+            ("J K", "j", "k"), ("L", "l", nil),
+        ]
+        for (col, item) in row1.enumerated() {
+            let x = sideMargin + Double(col) * (w5 + colGap)
+            keys.append(CanvasKeySpec(
+                id: nextID(),
+                frame: NormalizedRect(x: x, y: rowY(1), width: w5, height: rowH),
+                label: item.0,
+                swipeUpLabel: item.2?.uppercased(),
+                primaryAction: .character(item.1),
+                swipeUpAction: item.2.map { .character($0) }
+            ))
+        }
+
+        let row2Fractions: [Double] = [0.13, 0.185, 0.185, 0.185, 0.175, 0.14]
+        let row2Avail = innerW - 5.0 * colGap
+        let row2Specs: [(String, String?, KeyAction, KeyAction?)] = [
+            ("⇧", nil, .shift, nil),
+            ("Z X", "X", .character("z"), .character("x")),
+            ("C V", "V", .character("c"), .character("v")),
+            ("B N", "N", .character("b"), .character("n")),
+            ("M", nil, .character("m"), nil),
+            ("⌫", nil, .backspace, nil),
+        ]
+        var x2 = sideMargin
+        for (idx, item) in row2Specs.enumerated() {
+            let w = row2Avail * row2Fractions[idx]
+            keys.append(CanvasKeySpec(
+                id: nextID(),
+                frame: NormalizedRect(x: x2, y: rowY(2), width: w, height: rowH),
+                label: item.0,
+                swipeUpLabel: item.1,
+                primaryAction: item.2,
+                swipeUpAction: item.3
+            ))
+            x2 += w + colGap
+        }
+
+        let bottomSpec: [(String, KeyAction, Double)] = [
+            ("123", .switchLayer(.numbers), 0.13),
+            ("🌐", .nextKeyboard, 0.11),
+            ("中/英", .toggleLanguage, 0.13),
+            ("空格", .space, 0.33),
+            ("符", .switchLayer(.symbols), 0.11),
+            ("换行", .enter, 0.19),
+        ]
+        let bottomAvail = innerW - Double(bottomSpec.count - 1) * colGap
+        var bx = sideMargin
+        for item in bottomSpec {
+            let w = bottomAvail * item.2
+            keys.append(CanvasKeySpec(
+                id: nextID(),
+                frame: NormalizedRect(x: bx, y: rowY(3), width: w, height: rowH),
+                label: item.0,
+                primaryAction: item.1
+            ))
+            bx += w + colGap
+        }
+
+        return KeyLayer(id: .main, keys: keys)
+    }
+
+    private static func makeCompact18MainLayer(templateIndex: Int) -> KeyLayer {
+        var keys: [CanvasKeySpec] = []
+        var seq = 1
+        func nextID() -> UUID {
+            defer { seq += 1 }
+            return makeKeyID(templateIndex: templateIndex, layer: .main, index: seq)
+        }
+
+        let sideMargin = 0.012
+        let topMargin = 0.02
+        let colGap = 0.012
+        let rowGap = 0.024
+        let innerW = 1.0 - 2.0 * sideMargin
+        let rowH = (1.0 - 2.0 * topMargin - 3.0 * rowGap) / 4.0
+        func rowY(_ row: Int) -> Double { topMargin + Double(row) * (rowH + rowGap) }
+
+        let w6 = (innerW - 5.0 * colGap) / 6.0
+        let rows: [[(label: String, swipeLabel: String?, primary: KeyAction, swipe: KeyAction?)]] = [
+            [
+                ("Q W", "W", .character("q"), .character("w")),
+                ("E R", "R", .character("e"), .character("r")),
+                ("T", "5", .character("t"), .insertText("5")),
+                ("Y", "6", .character("y"), .insertText("6")),
+                ("U I", "I", .character("u"), .character("i")),
+                ("O P", "P", .character("o"), .character("p")),
+            ],
+            [
+                ("A", nil, .character("a"), nil),
+                ("S D", "D", .character("s"), .character("d")),
+                ("F G", "G", .character("f"), .character("g")),
+                ("H", nil, .character("h"), nil),
+                ("J K", "K", .character("j"), .character("k")),
+                ("L", nil, .character("l"), nil),
+            ],
+            [
+                ("⇧", nil, .shift, nil),
+                ("Z X", "X", .character("z"), .character("x")),
+                ("C V", "V", .character("c"), .character("v")),
+                ("B N", "N", .character("b"), .character("n")),
+                ("M", nil, .character("m"), nil),
+                ("⌫", nil, .backspace, nil),
+            ],
+        ]
+
+        for (rIdx, row) in rows.enumerated() {
+            for (cIdx, item) in row.enumerated() {
+                let x = sideMargin + Double(cIdx) * (w6 + colGap)
+                keys.append(CanvasKeySpec(
+                    id: nextID(),
+                    frame: NormalizedRect(x: x, y: rowY(rIdx), width: w6, height: rowH),
+                    label: item.label,
+                    swipeUpLabel: item.swipeLabel,
+                    primaryAction: item.primary,
+                    swipeUpAction: item.swipe
+                ))
+            }
+        }
+
+        let bottomSpec: [(String, KeyAction, Double)] = [
+            ("123", .switchLayer(.numbers), 0.13),
+            ("🌐", .nextKeyboard, 0.11),
+            ("中/英", .toggleLanguage, 0.13),
+            ("空格", .space, 0.33),
+            ("符", .switchLayer(.symbols), 0.11),
+            ("换行", .enter, 0.19),
+        ]
+        let bottomAvail = innerW - Double(bottomSpec.count - 1) * colGap
+        var bx = sideMargin
+        for item in bottomSpec {
+            let w = bottomAvail * item.2
+            keys.append(CanvasKeySpec(
+                id: nextID(),
+                frame: NormalizedRect(x: bx, y: rowY(3), width: w, height: rowH),
+                label: item.0,
+                primaryAction: item.1
+            ))
+            bx += w + colGap
+        }
+
+        return KeyLayer(id: .main, keys: keys)
+    }
+
+    private static func makeWubi86MainLayer(templateIndex: Int) -> KeyLayer {
+        let wubiRoots: [String: String] = [
+            "q": "金", "w": "人", "e": "月", "r": "白", "t": "禾",
+            "y": "言", "u": "立", "i": "水", "o": "火", "p": "之",
+            "a": "工", "s": "木", "d": "大", "f": "土", "g": "王",
+            "h": "目", "j": "日", "k": "口", "l": "田",
+            "z": "万", "x": "幺", "c": "又", "v": "女", "b": "子", "n": "已", "m": "山",
+        ]
+        var base = makeMainLayer(templateIndex: templateIndex)
+        base.keys = base.keys.map { key in
+            var copy = key
+            if case let .character(ch) = key.primaryAction, let root = wubiRoots[ch] {
+                copy.swipeUpLabel = root
+            }
+            return copy
+        }
+        return base
+    }
+
+    private static func makeStroke5MainLayer(templateIndex: Int) -> KeyLayer {
+        var keys: [CanvasKeySpec] = []
+        var seq = 1
+        func nextID() -> UUID {
+            defer { seq += 1 }
+            return makeKeyID(templateIndex: templateIndex, layer: .main, index: seq)
+        }
+
+        let sideMargin = 0.015
+        let topMargin = 0.02
+        let colGap = 0.014
+        let rowGap = 0.024
+        let innerW = 1.0 - 2.0 * sideMargin
+        let rowH = (1.0 - 2.0 * topMargin - 3.0 * rowGap) / 4.0
+        func rowY(_ row: Int) -> Double { topMargin + Double(row) * (rowH + rowGap) }
+
+        let colFractions: [Double] = [0.14, 0.24, 0.24, 0.24, 0.14]
+        let availW = innerW - 4.0 * colGap
+        let colW = colFractions.map { $0 * availW }
+        var colX: [Double] = []
+        var cursor = sideMargin
+        for w in colW {
+            colX.append(cursor)
+            cursor += w + colGap
+        }
+
+        let leftPuncts: [(String, KeyAction)] = [
+            ("，", .insertText("，")),
+            ("。", .insertText("。")),
+            ("？", .insertText("？")),
+        ]
+        for (row, item) in leftPuncts.enumerated() {
+            keys.append(CanvasKeySpec(
+                id: nextID(),
+                frame: NormalizedRect(x: colX[0], y: rowY(row), width: colW[0], height: rowH),
+                label: item.0,
+                primaryAction: item.1
+            ))
+        }
+
+        let strokeRows: [[(String, String?, KeyAction, KeyAction?)]] = [
+            [
+                ("一", "横", .character("h"), .insertText("1")),
+                ("丨", "竖", .character("s"), .insertText("2")),
+                ("丿", "撇", .character("p"), .insertText("3")),
+            ],
+            [
+                ("丶", "点", .character("n"), .insertText("4")),
+                ("乙", "折", .character("z"), .insertText("5")),
+                ("通配", "*", .character("*"), .insertText("6")),
+            ],
+            [
+                ("分词", "'", .character("'"), .insertText("7")),
+                ("编辑", nil, .openTextEditPanel, nil),
+                ("悬浮", nil, .toggleFloatingMode, nil),
+            ],
+        ]
+        for row in 0..<3 {
+            for col in 0..<3 {
+                let cell = strokeRows[row][col]
+                keys.append(CanvasKeySpec(
+                    id: nextID(),
+                    frame: NormalizedRect(x: colX[col + 1], y: rowY(row), width: colW[col + 1], height: rowH),
+                    label: cell.0,
+                    swipeUpLabel: cell.1,
+                    primaryAction: cell.2,
+                    swipeUpAction: cell.3
+                ))
+            }
+        }
+
+        keys.append(CanvasKeySpec(
+            id: nextID(),
+            frame: NormalizedRect(x: colX[4], y: rowY(0), width: colW[4], height: rowH),
+            label: "⌫",
+            primaryAction: .backspace
+        ))
+        keys.append(CanvasKeySpec(
+            id: nextID(),
+            frame: NormalizedRect(x: colX[4], y: rowY(1), width: colW[4], height: rowH),
+            label: "符",
+            primaryAction: .switchLayer(.symbols)
+        ))
+        keys.append(CanvasKeySpec(
+            id: nextID(),
+            frame: NormalizedRect(x: colX[4], y: rowY(2), width: colW[4], height: rowH),
+            label: "😊",
+            primaryAction: .openEmojiPanel
+        ))
+
         let bottomSpec: [(String, KeyAction, Double)] = [
             ("123", .switchLayer(.numbers), 0.14),
             ("🌐", .nextKeyboard, 0.12),
