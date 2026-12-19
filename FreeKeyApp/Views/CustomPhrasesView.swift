@@ -15,6 +15,39 @@ struct CustomPhrasesView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("通讯录姓名导入（纯本地）") {
+                Text("仅读取联系人姓名与昵称，不读取电话、邮箱或地址；自动生成全拼与首字母快捷词条，纯本地存储在设备中。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Button {
+                    Task {
+                        await viewModel.importContactNames()
+                    }
+                } label: {
+                    HStack {
+                        Label("导入通讯录联系人姓名", systemImage: "person.crop.circle.badge.plus")
+                        Spacer()
+                        if viewModel.isImportingContacts {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(viewModel.isImportingContacts)
+
+                if viewModel.contactImportedCount > 0 {
+                    Button(role: .destructive) {
+                        viewModel.removeContactImportedPhrases()
+                    } label: {
+                        Label(
+                            "一键清空通讯录词条（\(viewModel.contactImportedCount)）",
+                            systemImage: "trash"
+                        )
+                    }
+                }
+            }
+
             Section("个人快捷码（\(viewModel.items.count)）") {
                 if viewModel.items.isEmpty {
                     Text("暂无快捷码，点击右上角「+」新增。")
@@ -38,9 +71,19 @@ struct CustomPhrasesView: View {
                                         .font(.subheadline)
                                         .foregroundStyle(.primary)
                                         .lineLimit(2)
-                                    Text("优先级 \(item.priority)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                    HStack(spacing: 6) {
+                                        Text("优先级 \(item.priority)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                        if item.isContactImported {
+                                            Text("通讯录")
+                                                .font(.caption2.weight(.medium))
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color.secondary.opacity(0.16), in: Capsule())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
                                 }
                                 Spacer()
                             }
@@ -94,6 +137,19 @@ struct CustomPhrasesView: View {
             }
         } message: {
             Text(viewModel.lastErrorMessage ?? "")
+        }
+        .alert(
+            "通讯录导入",
+            isPresented: Binding(
+                get: { viewModel.statusMessage != nil },
+                set: { if !$0 { viewModel.statusMessage = nil } }
+            )
+        ) {
+            Button("好的", role: .cancel) {
+                viewModel.statusMessage = nil
+            }
+        } message: {
+            Text(viewModel.statusMessage ?? "")
         }
     }
 }

@@ -207,7 +207,8 @@ final class LiveTestSession {
         case .dismissKeyboard:
             onDismiss()
         case .nextKeyboard, .switchPreset, .toggleOneHanded, .openSnippets,
-             .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad:
+             .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad,
+             .openTextEditPanel, .toggleFloatingMode:
             break
         case .toggleTraditionalChinese:
             isTraditionalChinese.toggle()

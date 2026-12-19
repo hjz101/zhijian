@@ -437,6 +437,16 @@ private struct StarterTemplateRow: View {
             return "单手偏右 + 左侧快捷栏"
         case StarterTemplates.translucentGlass().id:
             return "渐变毛玻璃半透明质感"
+        case StarterTemplates.t9NineKey().id:
+            return "经典九宫格拼音（2–9 合键）"
+        case StarterTemplates.compact14Key().id:
+            return "14 键双字母合键大热区，单手大键位"
+        case StarterTemplates.compact18Key().id:
+            return "18 键紧凑布局，兼顾键宽与定位"
+        case StarterTemplates.wubi86Reference().id:
+            return "五笔 86 键位参考（25 字根区 + Z 键）"
+        case StarterTemplates.stroke5Key().id:
+            return "一丨丿丶乙五笔画大键布局"
         default:
             return "起手布局模板"
         }
