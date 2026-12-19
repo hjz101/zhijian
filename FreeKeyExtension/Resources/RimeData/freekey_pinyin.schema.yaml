@@ -1,10 +1,10 @@
 __build_info:
   rime_version: 1.18.0
   timestamps:
-    default: 1797611689
+    default: 1797667516
     default.custom: 0
     freekey_pinyin.custom: 0
-    freekey_pinyin.schema: 1797611689
+    freekey_pinyin.schema: 1797667516
 engine:
   processors:
     - ascii_composer
@@ -91,7 +91,7 @@ schema:
     - FreeKey
   description: |
     Lightweight Simplified Chinese Pinyin schema built exclusively from
-    MIT-licensed mozillazg/pinyin-data and mozillazg/phrase-pinyin-data.
+    MIT-licensed mozillazg/pinyin-data, mozillazg/phrase-pinyin-data, and fxsjy/jieba.
 
   name: "自由拼音"
   schema_id: freekey_pinyin

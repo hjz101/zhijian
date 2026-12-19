@@ -135,8 +135,8 @@ private func compile() throws {
         verifiedArtifacts.append((name: name, source: builtFile, size: size))
     }
 
-    let sizeLimit: Int64 = 12 * 1024 * 1024
-    guard totalBytes < sizeLimit else {
+    let sizeLimit: Int64 = 8 * 1024 * 1024
+    guard totalBytes <= sizeLimit else {
         throw CompilerError.totalSizeExceeded(bytes: totalBytes, limit: sizeLimit)
     }
 
@@ -162,7 +162,7 @@ private func compile() throws {
     } else {
         try fm.moveItem(at: stagedOutURL, to: outURL)
     }
-    print("Compiled RimeData successfully: \(totalBytes) bytes (\(String(format: "%.2f", Double(totalBytes) / 1_048_576.0)) MB < 12.00 MB)")
+    print("Compiled RimeData successfully: \(totalBytes) bytes (\(String(format: "%.2f", Double(totalBytes) / 1_048_576.0)) MB <= 8.00 MB)")
 }
 
 do {

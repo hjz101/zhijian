@@ -104,7 +104,10 @@ public final class InputCoordinator {
              .nextKeyboard,
              .dismissKeyboard,
              .moveCursor,
-             .pasteClipboard:
+             .pasteClipboard,
+             .toggleOneHanded,
+             .openSnippets,
+             .openClipboardHistory:
             return stateOutput()
         }
     }

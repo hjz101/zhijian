@@ -318,4 +318,53 @@ final class InputEngineTests: XCTestCase {
         XCTAssertTrue(committed.candidates.isEmpty)
         XCTAssertFalse(committed.hasMoreCandidates)
     }
+
+    func testUpgradedMITDictionaryRanksDailyWordsOnPageZero() async throws {
+        let userDir = try makeTempDir(prefix: "freekey-v11-dict")
+        defer { try? FileManager.default.removeItem(at: userDir) }
+
+        let config = RimeEngineConfiguration(
+            sharedDataDir: Self.repoRimeDataURL,
+            userDataDir: userDir,
+            schemaId: "freekey_pinyin",
+            isEphemeral: false
+        )
+        let engine = RimeInputEngine(configuration: config)
+        try await engine.prepareIfNeeded()
+
+        func candidates(for input: String, pageSize: Int = 9) -> [String] {
+            engine.clearComposition()
+            for ch in input {
+                _ = engine.processKey(.ascii(ch))
+            }
+            return engine.fetchCandidates(page: 0, pageSize: pageSize).map(\.text)
+        }
+
+        let dhPage0 = candidates(for: "dh")
+        XCTAssertTrue(
+            dhPage0.contains("电话") || dhPage0.contains("对话"),
+            "Expected '电话' or '对话' on page 0 for 'dh', got: \(dhPage0)"
+        )
+
+        let jintianPage0 = candidates(for: "jintian")
+        XCTAssertEqual(
+            jintianPage0.first,
+            "今天",
+            "Expected '今天' first for 'jintian', got: \(jintianPage0)"
+        )
+
+        let xiexiePage0 = candidates(for: "xiexie")
+        XCTAssertEqual(
+            xiexiePage0.first,
+            "谢谢",
+            "Expected '谢谢' first for 'xiexie', got: \(xiexiePage0)"
+        )
+
+        let lvPage0 = candidates(for: "lv")
+        XCTAssertTrue(
+            lvPage0.contains("绿"),
+            "Expected '绿' on page 0 for 'lv', got: \(lvPage0)"
+        )
+        engine.clearComposition()
+    }
 }

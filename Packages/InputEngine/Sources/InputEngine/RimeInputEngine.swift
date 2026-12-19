@@ -39,6 +39,7 @@ private final class RimeRuntime: @unchecked Sendable {
     private var refCount = 0
     private var ownedCStrings: [UnsafeMutablePointer<CChar>] = []
     private var activeApi: UnsafeMutablePointer<RimeApi>?
+    private var mountedSharedDataDir: URL?
     private(set) var mountedUserDataDir: URL?
     private var mountedUserDataDirIsOwned = false
 
@@ -46,11 +47,11 @@ private final class RimeRuntime: @unchecked Sendable {
         queue.setSpecific(key: Self.queueKey, value: true)
     }
 
-    func performSync<T>(_ body: () -> T) -> T {
+    func performSync<T>(_ body: () throws -> T) rethrows -> T {
         if DispatchQueue.getSpecific(key: Self.queueKey) != nil {
-            return body()
+            return try body()
         }
-        return queue.sync(execute: body)
+        return try queue.sync(execute: body)
     }
 
     func acquire(
@@ -63,10 +64,15 @@ private final class RimeRuntime: @unchecked Sendable {
         }
 
         if isInitialized, let mounted = mountedUserDataDir {
-            // shortcut: librime has a single process-global user_data_dir; concurrent
-            // engines share the first initialized directory until all instances release.
-            refCount += 1
-            return (api, mounted)
+            if mountedSharedDataDir?.standardizedFileURL == sharedDataDir.standardizedFileURL {
+                // shortcut: librime has a single process-global user_data_dir; concurrent
+                // engines using the same shared_data_dir share the initialized directory.
+                refCount += 1
+                return (api, mounted)
+            }
+            // Different sharedDataDir requested (e.g. switching between bundled and external Rime pack):
+            // tear down the previous global runtime cleanly before mounting the new pack.
+            forceFinalizeLocked()
         }
 
         let fm = FileManager.default
@@ -115,6 +121,7 @@ private final class RimeRuntime: @unchecked Sendable {
         }
         api.pointee.initialize(&traits)
         activeApi = api
+        mountedSharedDataDir = sharedDataDir
         mountedUserDataDir = userDataDir
         mountedUserDataDirIsOwned = userDataDirIsOwned
         isInitialized = true
@@ -123,24 +130,215 @@ private final class RimeRuntime: @unchecked Sendable {
     }
 
     func release(sessionId: RimeSessionId, ownsRuntimeRef: Bool) {
-        if let api = activeApi, sessionId != 0 {
+        if let api = activeApi, isInitialized, sessionId != 0 {
             _ = api.pointee.destroy_session(sessionId)
         }
         guard ownsRuntimeRef else { return }
         refCount = max(0, refCount - 1)
-        if refCount == 0, isInitialized, let api = activeApi {
-            api.pointee.cleanup_all_sessions()
-            api.pointee.finalize()
-            let dirToRemove = mountedUserDataDirIsOwned ? mountedUserDataDir : nil
-            isInitialized = false
-            activeApi = nil
-            mountedUserDataDir = nil
-            mountedUserDataDirIsOwned = false
+        if refCount == 0, isInitialized {
+            forceFinalizeLocked()
+        }
+    }
+
+    func forceFinalizeLocked() {
+        guard isInitialized, let api = activeApi else {
             releaseCStrings()
-            if let dirToRemove {
-                try? FileManager.default.removeItem(at: dirToRemove)
+            return
+        }
+        api.pointee.cleanup_all_sessions()
+        api.pointee.finalize()
+        let dirToRemove = mountedUserDataDirIsOwned ? mountedUserDataDir : nil
+        isInitialized = false
+        activeApi = nil
+        mountedSharedDataDir = nil
+        mountedUserDataDir = nil
+        mountedUserDataDirIsOwned = false
+        refCount = 0
+        releaseCStrings()
+        if let dirToRemove {
+            try? FileManager.default.removeItem(at: dirToRemove)
+        }
+    }
+
+    func runExclusiveMaintenance(
+        sourceDir: URL,
+        schemaId: String,
+        outputDir: URL,
+        maxCompiledBytes: Int64
+    ) throws {
+        guard let api = rime_get_api() else {
+            throw RimePackImportError.compileFailed("Rime API unavailable")
+        }
+
+        // Safely tear down any existing global Rime runtime before exclusive maintenance.
+        forceFinalizeLocked()
+
+        let fm = FileManager.default
+        let workDir = fm.temporaryDirectory
+            .appendingPathComponent("freekey-rime-compile-\(UUID().uuidString)", isDirectory: true)
+        let stagingDir = workDir.appendingPathComponent("build", isDirectory: true)
+        defer { try? fm.removeItem(at: workDir) }
+        try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+
+        func makeTraits(
+            shared: URL,
+            user: URL,
+            prebuilt: URL,
+            staging: URL,
+            appName: String
+        ) -> (traits: RimeTraits, cStrings: [UnsafeMutablePointer<CChar>]) {
+            var ptrs: [UnsafeMutablePointer<CChar>] = []
+            func dup(_ s: String) -> UnsafePointer<CChar> {
+                let p = strdup(s)!
+                ptrs.append(p)
+                return UnsafePointer(p)
+            }
+            var traits = RimeTraits()
+            traits.data_size = Int32(MemoryLayout<RimeTraits>.size - MemoryLayout<Int32>.size)
+            traits.shared_data_dir = dup(shared.path)
+            traits.user_data_dir = dup(user.path)
+            traits.prebuilt_data_dir = dup(prebuilt.path)
+            traits.staging_dir = dup(staging.path)
+            traits.distribution_name = dup("FreeKey")
+            traits.distribution_code_name = dup("freekey")
+            traits.distribution_version = dup("1.1")
+            traits.app_name = dup(appName)
+            traits.min_log_level = 2
+            traits.log_dir = dup("")
+            return (traits, ptrs)
+        }
+
+        do {
+            var (traits, ptrs) = makeTraits(
+                shared: sourceDir,
+                user: workDir,
+                prebuilt: stagingDir,
+                staging: stagingDir,
+                appName: "rime.freekey_importer"
+            )
+            defer { ptrs.forEach { free($0) } }
+            if !setupCompleted {
+                api.pointee.setup(&traits)
+                setupCompleted = true
+            }
+            api.pointee.initialize(&traits)
+            let started = api.pointee.start_maintenance(true)
+            api.pointee.join_maintenance_thread()
+            api.pointee.finalize()
+            guard started else {
+                throw RimePackImportError.compileFailed("librime maintenance failed to start")
             }
         }
+
+        // Collect compiled runtime artifacts into outputDir.
+        if fm.fileExists(atPath: outputDir.path) {
+            try fm.removeItem(at: outputDir)
+        }
+        try fm.createDirectory(at: outputDir, withIntermediateDirectories: true)
+
+        var hasTableOrPrism = false
+        if let builtItems = try? fm.contentsOfDirectory(at: stagingDir, includingPropertiesForKeys: nil) {
+            for item in builtItems {
+                let name = item.lastPathComponent
+                if name.hasSuffix(".table.bin") || name.hasSuffix(".prism.bin") {
+                    hasTableOrPrism = true
+                }
+                let dest = outputDir.appendingPathComponent(name)
+                if fm.fileExists(atPath: dest.path) {
+                    try fm.removeItem(at: dest)
+                }
+                try fm.copyItem(at: item, to: dest)
+            }
+        }
+
+        // Preserve optional runtime resources (opencc/, lua/, rime.lua, *.gram) from sourceDir.
+        let runtimeExtras = ["opencc", "lua", "rime.lua"]
+        for extra in runtimeExtras {
+            let src = sourceDir.appendingPathComponent(extra)
+            let dst = outputDir.appendingPathComponent(extra)
+            if fm.fileExists(atPath: src.path), !fm.fileExists(atPath: dst.path) {
+                try fm.copyItem(at: src, to: dst)
+            }
+        }
+        if let srcItems = try? fm.contentsOfDirectory(at: sourceDir, includingPropertiesForKeys: nil) {
+            for item in srcItems where item.lastPathComponent.hasSuffix(".gram") {
+                let dst = outputDir.appendingPathComponent(item.lastPathComponent)
+                if !fm.fileExists(atPath: dst.path) {
+                    try fm.copyItem(at: item, to: dst)
+                }
+            }
+        }
+
+        guard hasTableOrPrism else {
+            throw RimePackImportError.compileFailed("No compiled .table.bin or .prism.bin produced")
+        }
+
+        let totalBytes = Self.directorySizeBytes(at: outputDir, fileManager: fm)
+        guard totalBytes <= maxCompiledBytes else {
+            throw RimePackImportError.compiledPackTooLarge
+        }
+
+        // Probe compiled pack with a single 'a' key press to confirm candidates are emitted.
+        let probeUserDir = fm.temporaryDirectory
+            .appendingPathComponent("freekey-rime-probe-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: probeUserDir) }
+        try fm.createDirectory(at: probeUserDir, withIntermediateDirectories: true)
+
+        var candidateCount = 0
+        do {
+            var (traits, ptrs) = makeTraits(
+                shared: outputDir,
+                user: probeUserDir,
+                prebuilt: outputDir,
+                staging: probeUserDir.appendingPathComponent("build", isDirectory: true),
+                appName: "rime.freekey_probe"
+            )
+            defer { ptrs.forEach { free($0) } }
+            api.pointee.initialize(&traits)
+            defer {
+                api.pointee.cleanup_all_sessions()
+                api.pointee.finalize()
+            }
+            let sid = api.pointee.create_session()
+            guard sid != 0 else {
+                throw RimePackImportError.compileFailed("Failed to create Rime probe session")
+            }
+            defer { _ = api.pointee.destroy_session(sid) }
+
+            _ = api.pointee.select_schema(sid, schemaId)
+            api.pointee.set_option(sid, "ascii_mode", false)
+            _ = api.pointee.process_key(sid, Int32(Character("a").asciiValue!), 0)
+
+            var iterator = RimeCandidateListIterator()
+            if api.pointee.candidate_list_from_index(sid, &iterator, 0) {
+                defer { api.pointee.candidate_list_end(&iterator) }
+                if api.pointee.candidate_list_next(&iterator) {
+                    candidateCount += 1
+                }
+            }
+        }
+
+        guard candidateCount > 0 else {
+            throw RimePackImportError.probeProducedNoCandidates
+        }
+    }
+
+    private static func directorySizeBytes(at root: URL, fileManager fm: FileManager) -> Int64 {
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]
+        ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        while let fileURL = enumerator.nextObject() as? URL {
+            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true else {
+                continue
+            }
+            total += Int64(values.fileSize ?? 0)
+        }
+        return total
     }
 
     private func duplicate(_ string: String) -> UnsafeMutablePointer<CChar> {
@@ -277,6 +475,23 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
         runtime.performSync {
             cachedCandidates.removeAll(keepingCapacity: false)
             api?.pointee.cleanup_stale_sessions()
+        }
+    }
+
+    /// Exclusively compiles an external Rime source directory on the global serial runtime queue,
+    /// verifies total runtime artifact size (<= 20 MB), and runs an `'a'`-key candidate probe.
+    public static func compileExternalPack(
+        sourceDir: URL,
+        schemaId: String,
+        outputDir: URL
+    ) throws {
+        try RimeRuntime.shared.performSync {
+            try RimeRuntime.shared.runExclusiveMaintenance(
+                sourceDir: sourceDir,
+                schemaId: schemaId,
+                outputDir: outputDir,
+                maxCompiledBytes: RimePackImporter.maxCompiledBytes
+            )
         }
     }
 

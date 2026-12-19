@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Build MIT-licensed Simplified Chinese Rime source files.
 
-Downloads mozillazg/pinyin-data (pinyin.txt, MIT) and
-mozillazg/phrase-pinyin-data (pinyin.txt, MIT), strips tone marks (mapping ü -> v),
-filters to GB2312 Simplified Chinese characters and phrases, assigns baseline
-frequency weights, and emits default.yaml, freekey_pinyin.schema.yaml, and
-freekey_pinyin.dict.yaml.
+Downloads mozillazg/pinyin-data (pinyin.txt, MIT),
+mozillazg/phrase-pinyin-data (pinyin.txt, MIT), and
+fxsjy/jieba (jieba/dict.txt, MIT), strips tone marks (mapping ü -> v),
+filters to GB2312 Simplified Chinese characters and top 65,000 2-4 char
+phrases ranked by real corpus frequencies, and emits default.yaml,
+freekey_pinyin.schema.yaml, and freekey_pinyin.dict.yaml.
 """
 
 from __future__ import annotations
@@ -19,8 +20,10 @@ from pathlib import Path
 
 CHAR_PINYIN_URL = "https://raw.githubusercontent.com/mozillazg/pinyin-data/master/pinyin.txt"
 PHRASE_PINYIN_URL = "https://raw.githubusercontent.com/mozillazg/phrase-pinyin-data/master/pinyin.txt"
+JIEBA_DICT_URL = "https://raw.githubusercontent.com/fxsjy/jieba/master/jieba/dict.txt"
 CHAR_LICENSE_URL = "https://raw.githubusercontent.com/mozillazg/pinyin-data/master/LICENSE"
 PHRASE_LICENSE_URL = "https://raw.githubusercontent.com/mozillazg/phrase-pinyin-data/master/LICENSE"
+JIEBA_LICENSE_URL = "https://raw.githubusercontent.com/fxsjy/jieba/master/LICENSE"
 
 # High-frequency Simplified Chinese characters ranked descending so common
 # single-syllable inputs (e.g. "ni", "hao", "wo", "de") put everyday chars first.
@@ -29,51 +32,55 @@ TOP_CHARS = (
     "吗呢吧啊哦嗯呀啦嘛哪谁啥咋干啥找回走跑吃喝睡玩买花钱爱喜欢想念忘记告诉听懂看清楚明白觉得认为知道应该需要可能必须准备开始结束继续完成改变影响支持帮助保护提供选择决定注意发现出现发生增加减少提高降低保持控制管理研究开发设计工作学习生活问题方法结果原因关系情况条件环境时间地方城市国家世界公司朋友家人孩子老师学生医生手机电脑键盘输入法网络消息语音视频图片文件设置"
 )
 
-# Extra boost for everyday phrases already present in mozillazg/phrase-pinyin-data.
+# Conversational everyday floor boosts (news corpora under-rank greetings/chat words).
 TOP_PHRASE_BOOST: dict[str, int] = {
-    "你好": 2000,
-    "我们": 1800,
-    "你们": 1500,
-    "他们": 1500,
-    "可以": 1700,
-    "中国": 1600,
-    "北京": 1300,
-    "上海": 1300,
-    "没有": 1600,
-    "什么": 1600,
-    "因为": 1400,
-    "所以": 1400,
-    "如果": 1400,
-    "但是": 1400,
-    "已经": 1300,
-    "现在": 1300,
-    "时候": 1300,
-    "自己": 1300,
-    "知道": 1300,
-    "觉得": 1200,
-    "不是": 1300,
-    "还是": 1200,
-    "就是": 1200,
-    "这个": 1400,
-    "那个": 1200,
-    "一个": 1600,
-    "一下": 1200,
-    "一样": 1200,
-    "一直": 1100,
-    "一起": 1100,
-    "怎么": 1300,
-    "为什么": 1200,
-    "应该": 1200,
-    "需要": 1200,
-    "非常": 1100,
-    "比较": 1000,
-    "开始": 1100,
-    "工作": 1200,
-    "朋友": 1100,
-    "地方": 1100,
-    "时间": 1200,
-    "问题": 1200,
-    "方法": 1000,
+    "你好": 50000,
+    "谢谢": 35000,
+    "今天": 40000,
+    "电话": 25000,
+    "对话": 15000,
+    "我们": 98000,
+    "你们": 35000,
+    "他们": 35000,
+    "可以": 60000,
+    "中国": 120000,
+    "北京": 35000,
+    "上海": 35000,
+    "没有": 70000,
+    "什么": 60000,
+    "因为": 45000,
+    "所以": 45000,
+    "如果": 45000,
+    "但是": 45000,
+    "已经": 40000,
+    "现在": 40000,
+    "时候": 40000,
+    "自己": 40000,
+    "知道": 40000,
+    "觉得": 30000,
+    "不是": 45000,
+    "还是": 35000,
+    "就是": 45000,
+    "这个": 50000,
+    "那个": 35000,
+    "一个": 70000,
+    "一下": 30000,
+    "一样": 30000,
+    "一直": 25000,
+    "一起": 25000,
+    "怎么": 40000,
+    "为什么": 30000,
+    "应该": 35000,
+    "需要": 35000,
+    "非常": 30000,
+    "比较": 25000,
+    "开始": 30000,
+    "工作": 40000,
+    "朋友": 30000,
+    "地方": 30000,
+    "时间": 40000,
+    "问题": 40000,
+    "方法": 25000,
 }
 
 DEFAULT_YAML = """\
@@ -117,7 +124,7 @@ schema:
     - FreeKey
   description: |
     Lightweight Simplified Chinese Pinyin schema built exclusively from
-    MIT-licensed mozillazg/pinyin-data and mozillazg/phrase-pinyin-data.
+    MIT-licensed mozillazg/pinyin-data, mozillazg/phrase-pinyin-data, and fxsjy/jieba.
 
 switches:
   - name: ascii_mode
@@ -295,9 +302,39 @@ def build_char_weights() -> dict[str, int]:
     return seen
 
 
-def parse_chars(path: Path) -> dict[tuple[str, str], int]:
-    weights = build_char_weights()
+def parse_jieba_frequencies(path: Path, max_len: int = 4) -> tuple[dict[str, int], dict[str, int]]:
+    char_freqs: dict[str, int] = {}
+    phrase_freqs: dict[str, int] = {}
+    with path.open(encoding="utf-8") as f:
+        for raw in f:
+            parts = raw.strip().split()
+            if len(parts) < 2:
+                continue
+            word = parts[0]
+            try:
+                freq = int(parts[1])
+            except ValueError:
+                continue
+            if freq <= 0 or len(word) > max_len:
+                continue
+            if gb2312_tier(word) == 0:
+                continue
+            if len(word) == 1:
+                if freq > char_freqs.get(word, 0):
+                    char_freqs[word] = freq
+            else:
+                if freq > phrase_freqs.get(word, 0):
+                    phrase_freqs[word] = freq
+    return char_freqs, phrase_freqs
+
+
+def parse_chars(
+    path: Path,
+    jieba_char_freqs: dict[str, int],
+) -> tuple[dict[tuple[str, str], int], dict[str, str]]:
+    baseline_weights = build_char_weights()
     entries: dict[tuple[str, str], int] = {}
+    primary_readings: dict[str, str] = {}
     with path.open(encoding="utf-8") as f:
         for raw in f:
             line = raw.split("#", 1)[0].strip()
@@ -312,21 +349,28 @@ def parse_chars(path: Path) -> dict[tuple[str, str], int]:
             if tier == 0:
                 continue
             default_weight = 120 if tier == 1 else 20
-            char_weight = weights.get(ch, default_weight)
-            for idx, py in enumerate(py_part.split(",")):
-                syllable = strip_tones(py)
-                if not syllable or not syllable.isascii() or not syllable.isalpha():
-                    continue
-                # Slight preference for the primary reading listed first.
-                reading_weight = max(1, char_weight - min(idx * 15, char_weight // 3))
+            baseline = baseline_weights.get(ch, default_weight)
+            corpus_freq = jieba_char_freqs.get(ch, 0)
+            char_weight = max(corpus_freq, baseline)
+            syllables = [strip_tones(py) for py in py_part.split(",")]
+            valid_syllables = [s for s in syllables if s and s.isascii() and s.isalpha()]
+            if not valid_syllables:
+                continue
+            primary_readings[ch] = valid_syllables[0]
+            for idx, syllable in enumerate(valid_syllables):
+                # Keep primary reading dominant so polyphones don't pollute unrelated syllables.
+                if idx == 0:
+                    reading_weight = char_weight
+                else:
+                    reading_weight = max(1, char_weight // (idx * 8 + 6))
                 key = (ch, syllable)
                 if reading_weight > entries.get(key, 0):
                     entries[key] = reading_weight
-    return entries
+    return entries, primary_readings
 
 
-def parse_phrases(path: Path, max_len: int = 4) -> dict[tuple[str, str], int]:
-    entries: dict[tuple[str, str], int] = {}
+def parse_phrase_pinyins(path: Path, max_len: int = 4) -> dict[str, list[str]]:
+    readings: dict[str, list[str]] = {}
     with path.open(encoding="utf-8") as f:
         for raw in f:
             line = raw.split("#", 1)[0].strip()
@@ -336,8 +380,7 @@ def parse_phrases(path: Path, max_len: int = 4) -> dict[tuple[str, str], int]:
             word = word.strip()
             if len(word) < 2 or len(word) > max_len:
                 continue
-            tier = gb2312_tier(word)
-            if tier == 0:
+            if gb2312_tier(word) == 0:
                 continue
             syllables = [strip_tones(tok) for tok in py_part.split()]
             if len(syllables) != len(word):
@@ -345,17 +388,44 @@ def parse_phrases(path: Path, max_len: int = 4) -> dict[tuple[str, str], int]:
             if not all(s and s.isascii() and s.isalpha() for s in syllables):
                 continue
             joined = " ".join(syllables)
-            if word in TOP_PHRASE_BOOST:
-                weight = TOP_PHRASE_BOOST[word]
-            elif len(word) == 2:
-                weight = 100 if tier == 1 else 30
-            elif len(word) == 3:
-                weight = 60 if tier == 1 else 20
-            else:
-                weight = 35 if tier == 1 else 10
+            bucket = readings.setdefault(word, [])
+            if joined not in bucket:
+                bucket.append(joined)
+    return readings
+
+
+def select_phrases(
+    jieba_phrase_freqs: dict[str, int],
+    phrase_pinyins: dict[str, list[str]],
+    primary_char_readings: dict[str, str],
+    max_phrases: int = 65000,
+) -> dict[tuple[str, str], int]:
+    candidates: dict[str, int] = {}
+    for word, freq in jieba_phrase_freqs.items():
+        candidates[word] = max(freq, TOP_PHRASE_BOOST.get(word, 0))
+    for word, boost in TOP_PHRASE_BOOST.items():
+        if boost > candidates.get(word, 0):
+            candidates[word] = boost
+
+    ranked_words = sorted(candidates.items(), key=lambda kv: (-kv[1], kv[0]))
+    entries: dict[tuple[str, str], int] = {}
+    selected_words = 0
+
+    for word, weight in ranked_words:
+        if selected_words >= max_phrases and word not in TOP_PHRASE_BOOST:
+            continue
+        pinyins = phrase_pinyins.get(word)
+        if not pinyins:
+            composed = [primary_char_readings.get(ch) for ch in word]
+            if not all(composed):
+                continue
+            pinyins = [" ".join(composed)]  # type: ignore[list-item]
+        selected_words += 1
+        for idx, joined in enumerate(pinyins):
+            reading_weight = weight if idx == 0 else max(1, weight // (idx * 6 + 4))
             key = (word, joined)
-            if weight > entries.get(key, 0):
-                entries[key] = weight
+            if reading_weight > entries.get(key, 0):
+                entries[key] = reading_weight
     return entries
 
 
@@ -364,9 +434,10 @@ def write_dict_yaml(dest: Path, chars: dict[tuple[str, str], int], phrases: dict
         "# Rime dictionary: FreeKey Simplified Pinyin (MIT data sources)",
         "# - mozillazg/pinyin-data (MIT)",
         "# - mozillazg/phrase-pinyin-data (MIT)",
+        "# - fxsjy/jieba (MIT)",
         "---",
         "name: freekey_pinyin",
-        'version: "1.0"',
+        'version: "1.1"',
         "sort: by_weight",
         "use_preset_vocabulary: false",
         "...",
@@ -380,7 +451,12 @@ def write_dict_yaml(dest: Path, chars: dict[tuple[str, str], int], phrases: dict
     dest.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def write_license_archive(dest: Path, char_license: Path, phrase_license: Path) -> None:
+def write_license_archive(
+    dest: Path,
+    char_license: Path,
+    phrase_license: Path,
+    jieba_license: Path,
+) -> None:
     content = (
         "# FreeKey Pinyin Dictionary MIT Licenses\n\n"
         "## mozillazg/pinyin-data\n\n"
@@ -392,6 +468,11 @@ def write_license_archive(dest: Path, char_license: Path, phrase_license: Path) 
         f"Source: {PHRASE_PINYIN_URL}\n\n"
         "```text\n"
         + phrase_license.read_text(encoding="utf-8").strip()
+        + "\n```\n\n"
+        "## fxsjy/jieba\n\n"
+        f"Source: {JIEBA_DICT_URL}\n\n"
+        "```text\n"
+        + jieba_license.read_text(encoding="utf-8").strip()
         + "\n```\n"
     )
     dest.write_text(content, encoding="utf-8")
@@ -402,6 +483,7 @@ def main() -> int:
     parser.add_argument("--out", required=True, help="Output directory for Rime YAML source files")
     parser.add_argument("--cache", default="/tmp/freekey_dict_cache", help="Cache directory for downloaded sources")
     parser.add_argument("--max-phrase-len", type=int, default=4, help="Maximum phrase length in characters")
+    parser.add_argument("--max-phrases", type=int, default=65000, help="Maximum number of high-frequency phrases")
     parser.add_argument("--write-licenses", help="Optional path to write fetched MIT license archive markdown")
     args = parser.parse_args()
 
@@ -411,14 +493,23 @@ def main() -> int:
 
     char_file = download_if_missing(CHAR_PINYIN_URL, cache_dir / "char_pinyin.txt")
     phrase_file = download_if_missing(PHRASE_PINYIN_URL, cache_dir / "phrase_pinyin.txt")
+    jieba_file = download_if_missing(JIEBA_DICT_URL, cache_dir / "jieba_dict.txt")
 
     if args.write_licenses:
         char_lic = download_if_missing(CHAR_LICENSE_URL, cache_dir / "char_LICENSE.txt")
         phrase_lic = download_if_missing(PHRASE_LICENSE_URL, cache_dir / "phrase_LICENSE.txt")
-        write_license_archive(Path(args.write_licenses), char_lic, phrase_lic)
+        jieba_lic = download_if_missing(JIEBA_LICENSE_URL, cache_dir / "jieba_LICENSE.txt")
+        write_license_archive(Path(args.write_licenses), char_lic, phrase_lic, jieba_lic)
 
-    chars = parse_chars(char_file)
-    phrases = parse_phrases(phrase_file, max_len=args.max_phrase_len)
+    jieba_char_freqs, jieba_phrase_freqs = parse_jieba_frequencies(jieba_file, max_len=args.max_phrase_len)
+    chars, primary_char_readings = parse_chars(char_file, jieba_char_freqs)
+    phrase_pinyins = parse_phrase_pinyins(phrase_file, max_len=args.max_phrase_len)
+    phrases = select_phrases(
+        jieba_phrase_freqs=jieba_phrase_freqs,
+        phrase_pinyins=phrase_pinyins,
+        primary_char_readings=primary_char_readings,
+        max_phrases=args.max_phrases,
+    )
 
     (out_dir / "default.yaml").write_text(DEFAULT_YAML, encoding="utf-8")
     (out_dir / "freekey_pinyin.schema.yaml").write_text(SCHEMA_YAML, encoding="utf-8")
