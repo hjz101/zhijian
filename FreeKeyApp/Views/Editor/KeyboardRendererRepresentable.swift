@@ -16,9 +16,13 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
     var candidates: [CandidateItem] = []
     var hasMoreCandidates: Bool = false
     var isChineseActive: Bool = true
+    var isTraditionalChinese: Bool = false
+    var unicodeFontStyle: UnicodeFontStyle = .normal
     var assetResolver: (String) -> URL? = { _ in nil }
     var onKeyAction: ((KeyAction) -> Void)?
     var onSelectCandidate: ((Int) -> Void)?
+    var onSelectCandidateCharacter: ((Int, Bool) -> Void)?
+    var onDeleteCandidate: ((Int) -> Void)?
     var onRequestMoreCandidates: (() -> Void)?
     var onCursorMove: ((Int) -> Void)?
     var onMoveCursorVertical: ((Int) -> Void)?
@@ -28,6 +32,8 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
         var assetResolver: (String) -> URL? = { _ in nil }
         var onKeyAction: ((KeyAction) -> Void)?
         var onSelectCandidate: ((Int) -> Void)?
+        var onSelectCandidateCharacter: ((Int, Bool) -> Void)?
+        var onDeleteCandidate: ((Int) -> Void)?
         var onRequestMoreCandidates: (() -> Void)?
         var onCursorMove: ((Int) -> Void)?
         var onMoveCursorVertical: ((Int) -> Void)?
@@ -47,6 +53,8 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
         coordinator.assetResolver = assetResolver
         coordinator.onKeyAction = onKeyAction
         coordinator.onSelectCandidate = onSelectCandidate
+        coordinator.onSelectCandidateCharacter = onSelectCandidateCharacter
+        coordinator.onDeleteCandidate = onDeleteCandidate
         coordinator.onRequestMoreCandidates = onRequestMoreCandidates
         coordinator.onCursorMove = onCursorMove
         coordinator.onMoveCursorVertical = onMoveCursorVertical
@@ -78,6 +86,12 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
                 coordinator?.onCursorMove?(delta)
             }
         )
+        view.onSelectCandidateCharacter = { [weak coordinator] index, pickFirst in
+            coordinator?.onSelectCandidateCharacter?(index, pickFirst)
+        }
+        view.onDeleteCandidate = { [weak coordinator] index in
+            coordinator?.onDeleteCandidate?(index)
+        }
         view.onMoveCursorVertical = { [weak coordinator] steps in
             coordinator?.onMoveCursorVertical?(steps)
         }
@@ -86,6 +100,8 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
         }
         view.isShifted = isShifted
         view.isCapsLocked = isCapsLocked
+        view.isTraditionalChinese = isTraditionalChinese
+        view.unicodeFontStyle = unicodeFontStyle
         view.updateComposition(
             preedit: preedit,
             candidates: candidates,
@@ -100,6 +116,8 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
         coordinator.assetResolver = assetResolver
         coordinator.onKeyAction = onKeyAction
         coordinator.onSelectCandidate = onSelectCandidate
+        coordinator.onSelectCandidateCharacter = onSelectCandidateCharacter
+        coordinator.onDeleteCandidate = onDeleteCandidate
         coordinator.onRequestMoreCandidates = onRequestMoreCandidates
         coordinator.onCursorMove = onCursorMove
         coordinator.onMoveCursorVertical = onMoveCursorVertical
@@ -122,6 +140,12 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
         }
         if uiView.isCapsLocked != isCapsLocked {
             uiView.isCapsLocked = isCapsLocked
+        }
+        if uiView.isTraditionalChinese != isTraditionalChinese {
+            uiView.isTraditionalChinese = isTraditionalChinese
+        }
+        if uiView.unicodeFontStyle != unicodeFontStyle {
+            uiView.unicodeFontStyle = unicodeFontStyle
         }
         if coordinator.lastPreedit != preedit
             || coordinator.lastCandidates != candidates
