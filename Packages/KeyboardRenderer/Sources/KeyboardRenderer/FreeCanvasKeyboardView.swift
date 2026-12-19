@@ -186,6 +186,14 @@ public final class FreeCanvasKeyboardView: UIView {
         }
     }
 
+    public var recentEmojis: [String] = [] {
+        didSet {
+            if !emojiOverlay.isHidden {
+                emojiOverlay.configure(recentItems: recentEmojis, isDarkAppearance: isDarkAppearance)
+            }
+        }
+    }
+
     public var renderMode: RenderMode {
         didSet {
             applyRenderMode()
@@ -224,12 +232,16 @@ public final class FreeCanvasKeyboardView: UIView {
     public var onToggleClipboardPin: ((UUID) -> Void)?
     public var onDeleteClipboardEntry: ((UUID) -> Void)?
     public var onClearUnpinnedClipboard: (() -> Void)?
+    public var onSelectEmoji: ((String) -> Void)?
+    public var onBackspaceSwipeDeleteWord: (() -> Void)?
+    public var onBackspaceSwipeUndo: (() -> Void)?
 
     public let topBarView = KeyboardTopBarView()
     public let oneHandedSideRail = OneHandedSideRailView()
     public let presetSwitcherOverlay = PresetSwitcherOverlayView()
     public let snippetOverlay = SnippetOverlayView()
     public let clipboardOverlay = ClipboardOverlayView()
+    public let emojiOverlay = EmojiOverlayView()
 
     /// Canvas bounds beneath the fixed top bar, in this view's coordinate space.
     public private(set) var keyAreaFrame: CGRect = .zero
@@ -308,6 +320,7 @@ public final class FreeCanvasKeyboardView: UIView {
         if visible {
             snippetOverlay.isHidden = true
             clipboardOverlay.isHidden = true
+            emojiOverlay.isHidden = true
         }
         presetSwitcherOverlay.configure(
             presets: availablePresets,
@@ -329,6 +342,7 @@ public final class FreeCanvasKeyboardView: UIView {
     public func presentSnippetOverlay() {
         presetSwitcherOverlay.isHidden = true
         clipboardOverlay.isHidden = true
+        emojiOverlay.isHidden = true
         snippetOverlay.configure(snippets: snippets, isDarkAppearance: isDarkAppearance)
         snippetOverlay.isHidden = false
         bringSubviewToFront(snippetOverlay)
@@ -339,9 +353,21 @@ public final class FreeCanvasKeyboardView: UIView {
     public func presentClipboardOverlay() {
         presetSwitcherOverlay.isHidden = true
         snippetOverlay.isHidden = true
+        emojiOverlay.isHidden = true
         clipboardOverlay.configure(entries: clipboardEntries, isDarkAppearance: isDarkAppearance)
         clipboardOverlay.isHidden = false
         bringSubviewToFront(clipboardOverlay)
+        resetTouchesAndTimers()
+        setNeedsLayout()
+    }
+
+    public func presentEmojiOverlay() {
+        presetSwitcherOverlay.isHidden = true
+        snippetOverlay.isHidden = true
+        clipboardOverlay.isHidden = true
+        emojiOverlay.configure(recentItems: recentEmojis, isDarkAppearance: isDarkAppearance)
+        emojiOverlay.isHidden = false
+        bringSubviewToFront(emojiOverlay)
         resetTouchesAndTimers()
         setNeedsLayout()
     }
@@ -350,6 +376,7 @@ public final class FreeCanvasKeyboardView: UIView {
         presetSwitcherOverlay.isHidden = true
         snippetOverlay.isHidden = true
         clipboardOverlay.isHidden = true
+        emojiOverlay.isHidden = true
     }
 
     public func handleMemoryWarning() {
@@ -399,13 +426,17 @@ public final class FreeCanvasKeyboardView: UIView {
         presetSwitcherOverlay.frame = overlayFrame
         snippetOverlay.frame = overlayFrame
         clipboardOverlay.frame = overlayFrame
+        emojiOverlay.frame = overlayFrame
 
         syncBackground(force: false)
         updateKeyLayers()
     }
 
     private var hasVisibleOverlay: Bool {
-        !presetSwitcherOverlay.isHidden || !snippetOverlay.isHidden || !clipboardOverlay.isHidden
+        !presetSwitcherOverlay.isHidden
+            || !snippetOverlay.isHidden
+            || !clipboardOverlay.isHidden
+            || !emojiOverlay.isHidden
     }
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -560,6 +591,15 @@ public final class FreeCanvasKeyboardView: UIView {
             self?.clipboardOverlay.isHidden = true
         }
         addSubview(clipboardOverlay)
+
+        emojiOverlay.onSelectItem = { [weak self] item in
+            self?.onSelectEmoji?(item)
+            self?.emitKeyAction(.insertText(item))
+        }
+        emojiOverlay.onDismiss = { [weak self] in
+            self?.emojiOverlay.isHidden = true
+        }
+        addSubview(emojiOverlay)
     }
 
     private func applyRenderMode() {
@@ -587,6 +627,7 @@ public final class FreeCanvasKeyboardView: UIView {
         )
         snippetOverlay.configure(snippets: snippets, isDarkAppearance: isDarkAppearance)
         clipboardOverlay.configure(entries: clipboardEntries, isDarkAppearance: isDarkAppearance)
+        emojiOverlay.configure(recentItems: recentEmojis, isDarkAppearance: isDarkAppearance)
     }
 
     private func syncBackground(force: Bool) {
@@ -849,6 +890,12 @@ public final class FreeCanvasKeyboardView: UIView {
                 emitKeyAction(action)
             case let .cursorMove(delta):
                 onCursorMove?(delta)
+            case .backspaceSwipeDeleteWord:
+                timerBag.invalidateAll()
+                onBackspaceSwipeDeleteWord?()
+            case .backspaceSwipeUndo:
+                timerBag.invalidateAll()
+                onBackspaceSwipeUndo?()
             case let .previewChanged(keyID, label):
                 currentPreviewKeyID = keyID
                 currentPreviewLabel = label
@@ -871,6 +918,12 @@ public final class FreeCanvasKeyboardView: UIView {
         case .openClipboardHistory:
             if clipboardOverlay.isHidden {
                 presentClipboardOverlay()
+            } else {
+                dismissAllOverlays()
+            }
+        case .openEmojiPanel:
+            if emojiOverlay.isHidden {
+                presentEmojiOverlay()
             } else {
                 dismissAllOverlays()
             }
@@ -913,7 +966,7 @@ public final class FreeCanvasKeyboardView: UIView {
         switch action {
         case .character, .insertText, .space:
             return false
-        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard, .toggleOneHanded, .openSnippets, .openClipboardHistory:
+        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard, .toggleOneHanded, .openSnippets, .openClipboardHistory, .openEmojiPanel, .cycleInputSchema:
             return true
         }
     }
