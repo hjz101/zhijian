@@ -156,6 +156,7 @@ public final class FreeCanvasKeyboardView: UIView {
     public var preset: KeyboardPreset {
         didSet {
             guard preset != oldValue else { return }
+            cachedNeighborMap = nil
             resetTouchesAndTimers()
             syncTopBarAndOverlay()
             syncBackground(force: true)
@@ -166,6 +167,7 @@ public final class FreeCanvasKeyboardView: UIView {
     public var activeLayer: LayerId {
         didSet {
             guard activeLayer != oldValue else { return }
+            cachedNeighborMap = nil
             resetTouchesAndTimers()
             syncTopBarAndOverlay()
             setNeedsLayout()
@@ -184,6 +186,7 @@ public final class FreeCanvasKeyboardView: UIView {
     public var needsInputModeSwitchKey: Bool {
         didSet {
             guard needsInputModeSwitchKey != oldValue else { return }
+            cachedNeighborMap = nil
             syncTopBarAndOverlay()
             setNeedsLayout()
         }
@@ -227,6 +230,19 @@ public final class FreeCanvasKeyboardView: UIView {
     public var oneHandedMode: OneHandedMode = .off {
         didSet {
             guard oneHandedMode != oldValue else { return }
+            resetTouchesAndTimers()
+            setNeedsLayout()
+        }
+    }
+
+    public var floatingState: FloatingKeyboardState = FloatingKeyboardState() {
+        didSet {
+            let sanitized = floatingState.sanitized()
+            if sanitized != floatingState {
+                floatingState = sanitized
+                return
+            }
+            guard floatingState != oldValue else { return }
             resetTouchesAndTimers()
             setNeedsLayout()
         }
@@ -282,6 +298,7 @@ public final class FreeCanvasKeyboardView: UIView {
     }
 
     public var onKeyAction: ((KeyAction) -> Void)?
+    public var onKeyActionWithAlternatives: ((KeyAction, [String]) -> Void)?
     public var onSelectCandidate: ((Int) -> Void)? {
         didSet { topBarView.onSelectCandidate = onSelectCandidate }
     }
@@ -299,6 +316,7 @@ public final class FreeCanvasKeyboardView: UIView {
     public var onMoveCursorVertical: ((Int) -> Void)?
     public var onTouchSample: ((UUID, Double, Double) -> Void)?
     public var onChangeOneHandedMode: ((OneHandedMode) -> Void)?
+    public var onChangeFloatingState: ((FloatingKeyboardState) -> Void)?
     public var onCaptureClipboard: (() -> Void)?
     public var onToggleClipboardPin: ((UUID) -> Void)?
     public var onDeleteClipboardEntry: ((UUID) -> Void)?
@@ -315,11 +333,13 @@ public final class FreeCanvasKeyboardView: UIView {
     public let clipboardOverlay = ClipboardOverlayView()
     public let emojiOverlay = EmojiOverlayView()
     public let trackpadOverlay = TrackpadOverlayView()
+    public let textEditOverlay = TextEditOverlayView()
     public let longPressCandidatePopup = LongPressCandidatePopupView()
 
     /// Canvas bounds beneath the fixed top bar, in this view's coordinate space.
     public private(set) var keyAreaFrame: CGRect = .zero
     public private(set) var effectiveOneHandedMode: OneHandedMode = .off
+    public private(set) var isFloatingActive: Bool = false
 
     private let backgroundGradientLayer = CAGradientLayer()
     private let backgroundImageView = UIImageView()
@@ -327,6 +347,11 @@ public final class FreeCanvasKeyboardView: UIView {
     private let backdropBlurView = UIVisualEffectView(effect: nil)
     private let canvasContainerView = UIView()
     private let keyPreviewPopup = KeyPreviewPopupView()
+    private let floatingDragBarView = UIView()
+    private let floatingGripLabel = UILabel()
+    private let floatingResizeButton = UIButton(type: .system)
+    private let floatingFullWidthButton = UIButton(type: .system)
+    private var floatingDragStartNormalizedX: Double = 0.5
 
     private let touchTracker = MultiTouchKeyTracker()
     private let timerBag = LongPressTimerBag()
@@ -335,6 +360,8 @@ public final class FreeCanvasKeyboardView: UIView {
         c.countLimit = 64
         return c
     }()
+    private var cachedNeighborMap: KeyNeighborMap?
+    private var pendingAlternativeLetters: [String] = []
     private var keyNodes: [KeyCapLayerNode] = []
     private var lastBackgroundKey: String = ""
     private var currentPreviewKeyID: UUID?
@@ -405,6 +432,7 @@ public final class FreeCanvasKeyboardView: UIView {
             clipboardOverlay.isHidden = true
             emojiOverlay.isHidden = true
             trackpadOverlay.isHidden = true
+            textEditOverlay.isHidden = true
         }
         presetSwitcherOverlay.configure(
             presets: availablePresets,
@@ -428,6 +456,7 @@ public final class FreeCanvasKeyboardView: UIView {
         clipboardOverlay.isHidden = true
         emojiOverlay.isHidden = true
         trackpadOverlay.isHidden = true
+        textEditOverlay.isHidden = true
         snippetOverlay.configure(snippets: snippets, isDarkAppearance: isDarkAppearance)
         snippetOverlay.isHidden = false
         bringSubviewToFront(snippetOverlay)
@@ -440,6 +469,7 @@ public final class FreeCanvasKeyboardView: UIView {
         snippetOverlay.isHidden = true
         emojiOverlay.isHidden = true
         trackpadOverlay.isHidden = true
+        textEditOverlay.isHidden = true
         clipboardOverlay.configure(entries: clipboardEntries, isDarkAppearance: isDarkAppearance)
         clipboardOverlay.isHidden = false
         bringSubviewToFront(clipboardOverlay)
@@ -452,6 +482,7 @@ public final class FreeCanvasKeyboardView: UIView {
         snippetOverlay.isHidden = true
         clipboardOverlay.isHidden = true
         trackpadOverlay.isHidden = true
+        textEditOverlay.isHidden = true
         emojiOverlay.configure(recentItems: recentEmojis, isDarkAppearance: isDarkAppearance)
         emojiOverlay.isHidden = false
         bringSubviewToFront(emojiOverlay)
@@ -464,9 +495,23 @@ public final class FreeCanvasKeyboardView: UIView {
         snippetOverlay.isHidden = true
         clipboardOverlay.isHidden = true
         emojiOverlay.isHidden = true
+        textEditOverlay.isHidden = true
         trackpadOverlay.configure(isDarkAppearance: isDarkAppearance)
         trackpadOverlay.isHidden = false
         bringSubviewToFront(trackpadOverlay)
+        resetTouchesAndTimers()
+        setNeedsLayout()
+    }
+
+    public func presentTextEditOverlay() {
+        presetSwitcherOverlay.isHidden = true
+        snippetOverlay.isHidden = true
+        clipboardOverlay.isHidden = true
+        emojiOverlay.isHidden = true
+        trackpadOverlay.isHidden = true
+        textEditOverlay.configure(isDarkAppearance: isDarkAppearance)
+        textEditOverlay.isHidden = false
+        bringSubviewToFront(textEditOverlay)
         resetTouchesAndTimers()
         setNeedsLayout()
     }
@@ -477,6 +522,7 @@ public final class FreeCanvasKeyboardView: UIView {
         clipboardOverlay.isHidden = true
         emojiOverlay.isHidden = true
         trackpadOverlay.isHidden = true
+        textEditOverlay.isHidden = true
     }
 
     public func handleMemoryWarning() {
@@ -515,41 +561,65 @@ public final class FreeCanvasKeyboardView: UIView {
     public override func layoutSubviews() {
         super.layoutSubviews()
         let topHeight = min(CGFloat(preset.canvas.topBarHeight), max(0, bounds.height))
-        topBarView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: topHeight)
-
-        let requestedMode: OneHandedMode = (renderMode == .interactive) ? oneHandedMode : .off
-        let layout = OneHandedLayoutCalculator.layout(
+        let floatingRequest = (renderMode == .interactive) ? floatingState : FloatingKeyboardState()
+        let floatingLayout = FloatingLayoutCalculator.layout(
             bounds: bounds,
             topBarHeight: topHeight,
-            requestedMode: requestedMode
+            state: floatingRequest
         )
-        effectiveOneHandedMode = layout.effectiveMode
-        keyAreaFrame = layout.keyAreaFrame
+        isFloatingActive = floatingLayout.isFloatingActive
 
-        if let railFrame = layout.sideRailFrame {
-            oneHandedSideRail.isHidden = false
-            oneHandedSideRail.frame = railFrame
-            oneHandedSideRail.configure(mode: layout.effectiveMode, isDarkAppearance: isDarkAppearance)
-        } else {
+        let containerFrame: CGRect
+        if floatingLayout.isFloatingActive, let dragBarFrame = floatingLayout.dragBarFrame {
+            containerFrame = floatingLayout.containerFrame
+            floatingDragBarView.isHidden = false
+            floatingDragBarView.frame = dragBarFrame
+            layoutFloatingDragBarContents()
+            topBarView.frame = floatingLayout.topBarFrame
+            effectiveOneHandedMode = .off
             oneHandedSideRail.isHidden = true
+            keyAreaFrame = floatingLayout.keyAreaFrame
+        } else {
+            containerFrame = bounds
+            floatingDragBarView.isHidden = true
+            topBarView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: topHeight)
+
+            let requestedMode: OneHandedMode = (renderMode == .interactive) ? oneHandedMode : .off
+            let layout = OneHandedLayoutCalculator.layout(
+                bounds: bounds,
+                topBarHeight: topHeight,
+                requestedMode: requestedMode
+            )
+            effectiveOneHandedMode = layout.effectiveMode
+            keyAreaFrame = layout.keyAreaFrame
+
+            if let railFrame = layout.sideRailFrame {
+                oneHandedSideRail.isHidden = false
+                oneHandedSideRail.frame = railFrame
+                oneHandedSideRail.configure(mode: layout.effectiveMode, isDarkAppearance: isDarkAppearance)
+            } else {
+                oneHandedSideRail.isHidden = true
+            }
         }
 
+        let overlayY = topBarView.frame.maxY
         let overlayFrame = CGRect(
-            x: 0,
-            y: topHeight,
-            width: bounds.width,
-            height: max(0, bounds.height - topHeight)
+            x: containerFrame.minX,
+            y: overlayY,
+            width: containerFrame.width,
+            height: max(0, containerFrame.maxY - overlayY)
         )
-        backgroundGradientLayer.frame = bounds
-        backgroundImageView.frame = bounds
-        backgroundDimView.frame = bounds
-        backdropBlurView.frame = bounds
+        backgroundGradientLayer.frame = containerFrame
+        backgroundImageView.frame = containerFrame
+        backgroundDimView.frame = containerFrame
+        backdropBlurView.frame = containerFrame
         canvasContainerView.frame = keyAreaFrame
         presetSwitcherOverlay.frame = overlayFrame
         snippetOverlay.frame = overlayFrame
         clipboardOverlay.frame = overlayFrame
         emojiOverlay.frame = overlayFrame
         trackpadOverlay.frame = overlayFrame
+        textEditOverlay.frame = overlayFrame
 
         syncBackground(force: false)
         updateKeyLayers()
@@ -561,6 +631,7 @@ public final class FreeCanvasKeyboardView: UIView {
             || !clipboardOverlay.isHidden
             || !emojiOverlay.isHidden
             || !trackpadOverlay.isHidden
+            || !textEditOverlay.isHidden
     }
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -571,6 +642,7 @@ public final class FreeCanvasKeyboardView: UIView {
         for touch in touches {
             let pointInSelf = touch.location(in: self)
             guard !topBarView.frame.contains(pointInSelf) else { continue }
+            if !floatingDragBarView.isHidden && floatingDragBarView.frame.contains(pointInSelf) { continue }
             if !oneHandedSideRail.isHidden && oneHandedSideRail.frame.contains(pointInSelf) { continue }
             let point = touch.location(in: canvasContainerView)
             let touchID = ObjectIdentifier(touch)
@@ -606,8 +678,10 @@ public final class FreeCanvasKeyboardView: UIView {
             timerBag.invalidate(for: touchID)
             let point = touch.location(in: canvasContainerView)
             emitHeatmapSampleIfNeeded(for: touchID, endPoint: point)
+            pendingAlternativeLetters = computeDirectionalNeighborsIfNeeded(for: touchID, endPoint: point)
             let events = touchTracker.touchEnded(id: touchID, at: point)
             handleTouchEvents(events)
+            pendingAlternativeLetters = []
         }
         updateKeyLayers()
     }
@@ -769,6 +843,112 @@ public final class FreeCanvasKeyboardView: UIView {
             self?.trackpadOverlay.isHidden = true
         }
         addSubview(trackpadOverlay)
+
+        textEditOverlay.onDismiss = { [weak self] in
+            self?.textEditOverlay.isHidden = true
+        }
+        addSubview(textEditOverlay)
+
+        setupFloatingDragBar()
+    }
+
+    private func setupFloatingDragBar() {
+        floatingDragBarView.isHidden = true
+        floatingDragBarView.layer.cornerRadius = 8
+        floatingDragBarView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        addSubview(floatingDragBarView)
+
+        floatingGripLabel.text = "≡ 拖动悬浮键盘"
+        floatingGripLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        floatingGripLabel.textAlignment = .center
+        floatingDragBarView.addSubview(floatingGripLabel)
+
+        floatingResizeButton.setTitle("缩放", for: .normal)
+        floatingResizeButton.titleLabel?.font = .systemFont(ofSize: 11, weight: .semibold)
+        floatingResizeButton.addTarget(self, action: #selector(handleFloatingResizeTap), for: .touchUpInside)
+        floatingDragBarView.addSubview(floatingResizeButton)
+
+        floatingFullWidthButton.setTitle("恢复全宽", for: .normal)
+        floatingFullWidthButton.titleLabel?.font = .systemFont(ofSize: 11, weight: .semibold)
+        floatingFullWidthButton.addTarget(self, action: #selector(handleFloatingFullWidthTap), for: .touchUpInside)
+        floatingDragBarView.addSubview(floatingFullWidthButton)
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleFloatingDragPan(_:)))
+        pan.maximumNumberOfTouches = 1
+        floatingDragBarView.addGestureRecognizer(pan)
+    }
+
+    private func layoutFloatingDragBarContents() {
+        let w = floatingDragBarView.bounds.width
+        let h = floatingDragBarView.bounds.height
+        floatingDragBarView.backgroundColor = isDarkAppearance
+            ? UIColor(white: 0.16, alpha: 0.95)
+            : UIColor(white: 0.88, alpha: 0.95)
+        floatingGripLabel.textColor = isDarkAppearance ? UIColor(white: 0.78, alpha: 1) : .secondaryLabel
+        floatingResizeButton.frame = CGRect(x: 6, y: 0, width: 42, height: h)
+        floatingFullWidthButton.frame = CGRect(x: max(50, w - 64), y: 0, width: 58, height: h)
+        floatingGripLabel.frame = CGRect(x: 50, y: 0, width: max(0, w - 116), height: h)
+    }
+
+    @objc private func handleFloatingResizeTap() {
+        let next = floatingState.steppedWidth()
+        floatingState = next
+        onChangeFloatingState?(next)
+    }
+
+    @objc private func handleFloatingFullWidthTap() {
+        var next = floatingState
+        next.isEnabled = false
+        floatingState = next
+        onChangeFloatingState?(next)
+    }
+
+    @objc private func handleFloatingDragPan(_ recognizer: UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            floatingDragStartNormalizedX = floatingState.normalizedOriginX
+        case .changed:
+            let translation = recognizer.translation(in: self)
+            let nextX = FloatingLayoutCalculator.updatedNormalizedOriginX(
+                currentNormalizedX: floatingDragStartNormalizedX,
+                dragDeltaX: translation.x,
+                boundsWidth: bounds.width,
+                widthFraction: floatingState.widthFraction
+            )
+            if abs(nextX - floatingState.normalizedOriginX) > 0.002 {
+                var next = floatingState
+                next.normalizedOriginX = nextX
+                floatingState = next
+            }
+        case .ended, .cancelled:
+            onChangeFloatingState?(floatingState)
+        default:
+            break
+        }
+    }
+
+    private func computeDirectionalNeighborsIfNeeded(for touchID: AnyHashable, endPoint: CGPoint) -> [String] {
+        guard preset.canvas.geometricErrorCorrectionEnabled,
+              touchTracker.isCleanPrimaryTap(id: touchID, at: endPoint),
+              let key = touchTracker.key(for: touchID),
+              case let .character(raw) = key.primaryAction,
+              raw.count == 1 else {
+            return []
+        }
+        let canvasSize = canvasContainerView.bounds.size
+        guard canvasSize.width > 0, canvasSize.height > 0 else { return [] }
+        let keyRect = CGRect(
+            x: CGFloat(key.frame.x) * canvasSize.width,
+            y: CGFloat(key.frame.y) * canvasSize.height,
+            width: CGFloat(key.frame.width) * canvasSize.width,
+            height: CGFloat(key.frame.height) * canvasSize.height
+        )
+        guard keyRect.width > 1, keyRect.height > 1 else { return [] }
+        let dx = Double((endPoint.x - keyRect.midX) / keyRect.width)
+        let dy = Double((endPoint.y - keyRect.midY) / keyRect.height)
+        let neighborMap = cachedNeighborMap ?? KeyNeighborMap(keys: activeLayerKeys)
+        cachedNeighborMap = neighborMap
+        return neighborMap.directionalNeighbors(for: raw, offsetRatioX: dx, offsetRatioY: dy)
     }
 
     private func applyRenderMode() {
@@ -798,6 +978,7 @@ public final class FreeCanvasKeyboardView: UIView {
         clipboardOverlay.configure(entries: clipboardEntries, isDarkAppearance: isDarkAppearance)
         emojiOverlay.configure(recentItems: recentEmojis, isDarkAppearance: isDarkAppearance)
         trackpadOverlay.configure(isDarkAppearance: isDarkAppearance)
+        textEditOverlay.configure(isDarkAppearance: isDarkAppearance)
     }
 
     private func syncBackground(force: Bool) {
@@ -1388,7 +1569,11 @@ public final class FreeCanvasKeyboardView: UIView {
 
     private func emitKeyAction(_ action: KeyAction) {
         // Notify host controller first so overlay data sources refresh before presenting.
-        onKeyAction?(action)
+        if let altHandler = onKeyActionWithAlternatives {
+            altHandler(action, pendingAlternativeLetters)
+        } else {
+            onKeyAction?(action)
+        }
         switch action {
         case .switchPreset:
             togglePresetSwitcher()
@@ -1413,6 +1598,12 @@ public final class FreeCanvasKeyboardView: UIView {
         case .toggleTrackpad:
             if trackpadOverlay.isHidden {
                 presentTrackpadOverlay()
+            } else {
+                dismissAllOverlays()
+            }
+        case .openTextEditPanel:
+            if textEditOverlay.isHidden {
+                presentTextEditOverlay()
             } else {
                 dismissAllOverlays()
             }
@@ -1463,7 +1654,7 @@ public final class FreeCanvasKeyboardView: UIView {
         switch action {
         case .character, .insertText, .space:
             return false
-        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard, .toggleOneHanded, .openSnippets, .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad, .toggleTraditionalChinese, .cycleUnicodeFontStyle, .macro:
+        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard, .toggleOneHanded, .openSnippets, .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad, .toggleTraditionalChinese, .cycleUnicodeFontStyle, .openTextEditPanel, .toggleFloatingMode, .macro:
             return true
         }
     }

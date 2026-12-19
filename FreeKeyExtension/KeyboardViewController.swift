@@ -2,6 +2,7 @@ import Foundation
 import InputEngine
 import KeyboardCore
 import KeyboardRenderer
+import KeyboardRendererCore
 import UIKit
 
 private final class FeedbackInputView: UIInputView, UIInputViewAudioFeedback {
@@ -19,6 +20,7 @@ final class KeyboardViewController: UIInputViewController {
     private static let extensionSelectedPresetIDKey = "extensionSelectedPresetId"
     private static let lastSeenApplySequenceKey = "lastSeenApplySequence"
     private static let extensionOneHandedModeKey = "extensionOneHandedMode"
+    private static let extensionFloatingStateKey = "extensionFloatingState"
     private static let recentEmojisKey = "extensionRecentEmojis"
     private static let noFullAccessClipboardBanner = "请在系统设置中开启完全访问以使用剪贴板"
     private static let missingClipboardTemplateBanner = "模板含 {{clipboard}}，请开启完全访问"
@@ -37,6 +39,7 @@ final class KeyboardViewController: UIInputViewController {
     private var currentPreset: KeyboardPreset = StarterTemplates.standard26Key()
     private var availablePresets: [PresetSummary] = []
     private var oneHandedMode: OneHandedMode = .off
+    private var floatingState: FloatingKeyboardState = FloatingKeyboardState()
     private var recentEmojis: [String] = []
     private var swipeDeleteUndoStack: [String] = []
     private var lastDocumentIdentifier: UUID?
@@ -98,6 +101,10 @@ final class KeyboardViewController: UIInputViewController {
 
         oneHandedMode = UserDefaults.standard.string(forKey: Self.extensionOneHandedModeKey)
             .flatMap(OneHandedMode.init(rawValue:)) ?? .off
+        if let data = UserDefaults.standard.data(forKey: Self.extensionFloatingStateKey),
+           let decoded = try? JSONDecoder().decode(FloatingKeyboardState.self, from: data) {
+            floatingState = decoded.sanitized()
+        }
         recentEmojis = UserDefaults.standard.stringArray(forKey: Self.recentEmojisKey) ?? []
 
         let initial = loadInitialPreset()
@@ -132,11 +139,15 @@ final class KeyboardViewController: UIInputViewController {
             }
         )
         canvasView.oneHandedMode = oneHandedMode
+        canvasView.floatingState = floatingState
         canvasView.isTraditionalChinese = effectiveTraditionalChinese
         canvasView.unicodeFontStyle = effectiveUnicodeFontStyle
         canvasView.snippets = loadSnippetsReadOnly()
         canvasView.clipboardEntries = clipboardStore?.loadEntries() ?? []
         canvasView.recentEmojis = recentEmojis
+        canvasView.onKeyActionWithAlternatives = { [weak self] action, alternatives in
+            self?.handleKeyAction(action, alternativeCharacters: alternatives)
+        }
         canvasView.onSelectCandidateCharacter = { [weak self] index, pickFirst in
             self?.handleSelectCandidateCharacter(at: index, pickFirst: pickFirst)
         }
@@ -145,6 +156,39 @@ final class KeyboardViewController: UIInputViewController {
         }
         canvasView.onChangeOneHandedMode = { [weak self] mode in
             self?.setOneHandedMode(mode)
+        }
+        canvasView.onChangeFloatingState = { [weak self] state in
+            self?.setFloatingState(state)
+        }
+        canvasView.textEditOverlay.onMoveToSentenceStart = { [weak self] in
+            self?.handleMoveToSentenceStart()
+        }
+        canvasView.textEditOverlay.onMoveToSentenceEnd = { [weak self] in
+            self?.handleMoveToSentenceEnd()
+        }
+        canvasView.textEditOverlay.onMoveHorizontal = { [weak self] delta in
+            self?.handleCursorMove(delta: delta)
+        }
+        canvasView.textEditOverlay.onMoveVertical = { [weak self] steps in
+            self?.handleVerticalCursorMove(steps: steps)
+        }
+        canvasView.textEditOverlay.onDeleteWord = { [weak self] in
+            self?.handleBackspaceSwipeDeleteWord()
+        }
+        canvasView.textEditOverlay.onClearLine = { [weak self] in
+            self?.handleClearCurrentLine()
+        }
+        canvasView.textEditOverlay.onPaste = { [weak self] in
+            self?.handlePasteClipboard()
+        }
+        canvasView.textEditOverlay.onUndoDelete = { [weak self] in
+            self?.handleBackspaceSwipeUndo()
+        }
+        canvasView.textEditOverlay.onInsertSpace = { [weak self] in
+            self?.handleKeyAction(.space)
+        }
+        canvasView.textEditOverlay.onInsertNewline = { [weak self] in
+            self?.handleKeyAction(.enter)
         }
         canvasView.onCaptureClipboard = { [weak self] in
             self?.handleCaptureClipboard()
@@ -591,7 +635,7 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: - Key & Composition Handling
 
-    private func handleKeyAction(_ action: KeyAction) {
+    private func handleKeyAction(_ action: KeyAction, alternativeCharacters: [String] = []) {
         triggerFeedbackIfAllowed()
 
         switch action {
@@ -638,6 +682,13 @@ final class KeyboardViewController: UIInputViewController {
             swipeDeleteUndoStack.removeAll(keepingCapacity: false)
             // FreeCanvasKeyboardView.emitKeyAction owns toggling the trackpad overlay directly.
 
+        case .openTextEditPanel:
+            // FreeCanvasKeyboardView.emitKeyAction owns toggling the text edit overlay directly.
+            break
+
+        case .toggleFloatingMode:
+            toggleFloatingMode()
+
         case .toggleTraditionalChinese:
             handleToggleTraditionalChinese()
 
@@ -649,7 +700,7 @@ final class KeyboardViewController: UIInputViewController {
 
         case .character(let value):
             swipeDeleteUndoStack.removeAll(keepingCapacity: false)
-            handleCharacter(value)
+            handleCharacter(value, alternativeCharacters: alternativeCharacters)
 
         case .insertText(let rawText):
             swipeDeleteUndoStack.removeAll(keepingCapacity: false)
@@ -743,7 +794,7 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func handleCharacter(_ value: String) {
+    private func handleCharacter(_ value: String, alternativeCharacters: [String] = []) {
         let shouldUppercase = (isShifted || isCapsLocked)
             && value.count == 1
             && (value.first?.isASCII == true)
@@ -758,12 +809,12 @@ final class KeyboardViewController: UIInputViewController {
             forwardToEngineOrQueue(.insertText(upper))
             return
         }
-        forwardToEngineOrQueue(.character(value))
+        forwardToEngineOrQueue(.character(value), alternativeCharacters: alternativeCharacters)
     }
 
-    private func forwardToEngineOrQueue(_ action: KeyAction) {
+    private func forwardToEngineOrQueue(_ action: KeyAction, alternativeCharacters: [String] = []) {
         if isEngineReady, let coordinator = inputCoordinator {
-            applyCoordinatorOutput(coordinator.handle(action))
+            applyCoordinatorOutput(coordinator.handle(action, alternativeCharacters: alternativeCharacters))
             return
         }
         if engineWarmupFailed || (pendingKeyActions.isEmpty && (isCurrentKeyboardTypeAscii || !desiredChineseActive)) {
@@ -939,6 +990,64 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView?.oneHandedMode = mode
     }
 
+    private func toggleFloatingMode() {
+        var next = floatingState
+        next.isEnabled.toggle()
+        setFloatingState(next)
+    }
+
+    private func setFloatingState(_ state: FloatingKeyboardState) {
+        let clean = state.sanitized()
+        floatingState = clean
+        if let data = try? JSONEncoder().encode(clean) {
+            UserDefaults.standard.set(data, forKey: Self.extensionFloatingStateKey)
+        }
+        keyboardView?.floatingState = clean
+    }
+
+    private func handleMoveToSentenceStart() {
+        triggerFeedbackIfAllowed()
+        swipeDeleteUndoStack.removeAll(keepingCapacity: false)
+        let offset = TextEditNavigator.offsetToLineOrSentenceStart(before: textDocumentProxy.documentContextBeforeInput)
+        if offset != 0 {
+            textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
+        }
+    }
+
+    private func handleMoveToSentenceEnd() {
+        triggerFeedbackIfAllowed()
+        swipeDeleteUndoStack.removeAll(keepingCapacity: false)
+        let offset = TextEditNavigator.offsetToLineOrSentenceEnd(after: textDocumentProxy.documentContextAfterInput)
+        if offset != 0 {
+            textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
+        }
+    }
+
+    private func handleClearCurrentLine() {
+        triggerFeedbackIfAllowed()
+        if isEngineReady, let coordinator = inputCoordinator, coordinator.hasActiveComposition {
+            coordinator.clearComposition()
+            keyboardView?.updateComposition(
+                preedit: "",
+                candidates: [],
+                isChineseActive: isCurrentKeyboardTypeAscii ? false : coordinator.isChineseActive
+            )
+        }
+        let before = textDocumentProxy.documentContextBeforeInput
+        let count = TextEditNavigator.deleteCurrentLineCount(before: before)
+        guard count > 0 else { return }
+        let deleted = TextEditNavigator.extractDeletedText(before: before, deleteCount: count)
+        for _ in 0..<count {
+            textDocumentProxy.deleteBackward()
+        }
+        if !deleted.isEmpty {
+            swipeDeleteUndoStack.append(deleted)
+            if swipeDeleteUndoStack.count > Self.maxUndoStackSize {
+                swipeDeleteUndoStack.removeFirst(swipeDeleteUndoStack.count - Self.maxUndoStackSize)
+            }
+        }
+    }
+
     private func loadSnippetsReadOnly() -> [SnippetItem] {
         guard let store = snippetStore,
               FileManager.default.fileExists(atPath: store.fileURL.path) else {
@@ -962,6 +1071,7 @@ final class KeyboardViewController: UIInputViewController {
         coordinator.customPhrases = loadCustomPhrasesReadOnly()
         coordinator.autoPairPunctuation = currentPreset.canvas.autoPairPunctuation
         coordinator.enableEmojiCandidates = currentPreset.canvas.enableEmojiCandidates
+        coordinator.geometricErrorCorrectionEnabled = currentPreset.canvas.geometricErrorCorrectionEnabled
         coordinator.traditionalChineseEnabled = effectiveTraditionalChinese
         coordinator.unicodeFontStyle = effectiveUnicodeFontStyle
         coordinator.fuzzyPinyin = currentPreset.canvas.fuzzyPinyin
