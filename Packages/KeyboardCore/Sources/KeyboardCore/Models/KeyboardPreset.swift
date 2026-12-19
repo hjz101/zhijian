@@ -49,6 +49,8 @@ public enum ToolbarItemKind: String, Codable, Hashable, Sendable, CaseIterable {
     case unicodeFont
     case textEdit
     case floatingMode
+    case translation
+    case aiAssist
 }
 
 /// Configuration for a shortcut button shown on the idle top bar.
@@ -194,6 +196,20 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
             systemImage: "rectangle.on.rectangle",
             isEnabled: false,
             action: .toggleFloatingMode
+        ),
+        ToolbarItemSpec(
+            kind: .translation,
+            title: "翻译",
+            systemImage: "translate",
+            isEnabled: false,
+            action: .openTranslationPanel
+        ),
+        ToolbarItemSpec(
+            kind: .aiAssist,
+            title: "AI",
+            systemImage: "sparkles.rectangle.stack",
+            isEnabled: false,
+            action: .openAIAssistPanel
         ),
     ]
 
