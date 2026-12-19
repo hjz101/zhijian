@@ -632,6 +632,7 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
     case openEmojiPanel = "表情面板"
     case cycleInputSchema = "切换输入方案"
     case toggleTrackpad = "触控板模式"
+    case macro = "多步宏"
 
     var id: String { rawValue }
 
@@ -656,6 +657,7 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
         case .openEmojiPanel: self = .openEmojiPanel
         case .cycleInputSchema: self = .cycleInputSchema
         case .toggleTrackpad: self = .toggleTrackpad
+        case .macro: self = .macro
         }
     }
 
@@ -680,6 +682,7 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
         case .openEmojiPanel: return .openEmojiPanel
         case .cycleInputSchema: return .cycleInputSchema
         case .toggleTrackpad: return .toggleTrackpad
+        case .macro: return .macro([.insertText("（）"), .moveCursor(-1)])
         }
     }
 }
@@ -757,6 +760,14 @@ private struct KeyActionEditor: View {
                 )
                 .font(.caption)
 
+            case let .macro(steps):
+                MacroStepsEditor(
+                    steps: Binding(
+                        get: { steps },
+                        set: { action = .macro(MacroStep.sanitizedSteps($0)) }
+                    )
+                )
+
             case .backspace, .space, .enter, .shift, .toggleLanguage,
                  .switchPreset, .nextKeyboard, .dismissKeyboard, .pasteClipboard,
                  .toggleOneHanded, .openSnippets, .openClipboardHistory,
@@ -764,5 +775,186 @@ private struct KeyActionEditor: View {
                 EmptyView()
             }
         }
+    }
+}
+
+private struct MacroStepsEditor: View {
+    private static let starterMacros: [(title: String, steps: [MacroStep])] = [
+        ("代码块", [.insertText("```\n\n```"), .moveCursor(-4)]),
+        ("括号居中", [.insertText("（）"), .moveCursor(-1)]),
+        ("日期签", [.insertText("{{date}} {{weekday}} "), .enter]),
+        ("粘贴链接", [.insertText("[链接]({{clipboard}})")]),
+    ]
+
+    @Binding var steps: [MacroStep]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Self.starterMacros, id: \.title) { preset in
+                        Button(preset.title) {
+                            steps = preset.steps
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+            }
+
+            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("\(index + 1).")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Text(stepLabel(step))
+                            .font(.caption.weight(.medium))
+                        Spacer()
+
+                        Button {
+                            moveStep(at: index, direction: -1)
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(index == 0)
+
+                        Button {
+                            moveStep(at: index, direction: 1)
+                        } label: {
+                            Image(systemName: "arrow.down")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(index == steps.count - 1)
+
+                        Button(role: .destructive) {
+                            var updated = steps
+                            updated.remove(at: index)
+                            steps = updated
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+
+                    stepField(for: step, at: index)
+                }
+                .padding(8)
+                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            HStack(spacing: 6) {
+                Menu {
+                    Button("插入文本（支持 {{date}}/{{clipboard}}）") {
+                        appendStep(.insertText(""))
+                    }
+                    Button("移动光标") {
+                        appendStep(.moveCursor(-1))
+                    }
+                    Button("向前删除") {
+                        appendStep(.deleteBackward(1))
+                    }
+                    Button("回车换行") {
+                        appendStep(.enter)
+                    }
+                } label: {
+                    Label("添加步骤", systemImage: "plus.circle")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(steps.count >= MacroStep.maxStepsPerMacro)
+
+                Spacer()
+
+                Text("\(steps.count)/\(MacroStep.maxStepsPerMacro) 步")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func stepField(for step: MacroStep, at index: Int) -> some View {
+        switch step {
+        case let .insertText(text):
+            TextField(
+                "文本或模板，如 {{date}} / {{clipboard}}",
+                text: Binding(
+                    get: { text },
+                    set: { newValue in
+                        updateStep(at: index, with: .insertText(newValue))
+                    }
+                )
+            )
+            .textFieldStyle(.roundedBorder)
+            .font(.caption)
+
+        case let .moveCursor(delta):
+            Stepper(
+                "偏移：\(delta >= 0 ? "+\(delta)" : "\(delta)") 字",
+                value: Binding(
+                    get: { delta },
+                    set: { newValue in
+                        updateStep(at: index, with: .moveCursor(newValue))
+                    }
+                ),
+                in: -200...200
+            )
+            .font(.caption)
+
+        case let .deleteBackward(count):
+            Stepper(
+                "删除：\(count) 字",
+                value: Binding(
+                    get: { count },
+                    set: { newValue in
+                        updateStep(at: index, with: .deleteBackward(newValue))
+                    }
+                ),
+                in: 1...50
+            )
+            .font(.caption)
+
+        case .enter:
+            Text("插入换行符（\\n）")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func stepLabel(_ step: MacroStep) -> String {
+        switch step {
+        case .insertText: return "插入文本"
+        case .moveCursor: return "移动光标"
+        case .deleteBackward: return "向前删除"
+        case .enter: return "回车换行"
+        }
+    }
+
+    private func appendStep(_ step: MacroStep) {
+        guard steps.count < MacroStep.maxStepsPerMacro else { return }
+        var updated = steps
+        updated.append(step)
+        steps = updated
+    }
+
+    private func updateStep(at index: Int, with step: MacroStep) {
+        guard steps.indices.contains(index) else { return }
+        var updated = steps
+        updated[index] = step
+        steps = updated
+    }
+
+    private func moveStep(at index: Int, direction: Int) {
+        let target = index + direction
+        guard steps.indices.contains(index), steps.indices.contains(target) else { return }
+        var updated = steps
+        updated.swapAt(index, target)
+        steps = updated
     }
 }

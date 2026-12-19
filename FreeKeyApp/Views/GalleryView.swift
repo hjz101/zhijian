@@ -2,7 +2,7 @@ import KeyboardCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Main preset gallery listing starter templates, saved user presets, `.kbpack` sharing/import, and editor routing.
+/// Main preset gallery listing starter templates, saved user presets, QR/`FK1:`/`.kbpack` sharing, offline backup, and editor routing.
 struct GalleryView: View {
     private enum GalleryAlert: Equatable {
         case rename(KeyboardPreset)
@@ -25,6 +25,9 @@ struct GalleryView: View {
 
     @State private var isShowingOnboarding = false
     @State private var isShowingFileImporter = false
+    @State private var isShowingImportCodeSheet = false
+    @State private var isShowingBackupRestore = false
+    @State private var sharingPreset: KeyboardPreset?
     @State private var editingPreset: KeyboardPreset?
     @State private var activeAlert: GalleryAlert?
     @State private var renameDraft = ""
@@ -57,7 +60,7 @@ struct GalleryView: View {
                     }
                 }
 
-                Section("常用语与词库") {
+                Section("常用语、词库与备份") {
                     NavigationLink {
                         SnippetsView()
                     } label: {
@@ -108,6 +111,23 @@ struct GalleryView: View {
                                 .foregroundStyle(.tint)
                         }
                     }
+
+                    NavigationLink {
+                        BackupRestoreView(store: store)
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("离线全量备份与恢复")
+                                    .font(.subheadline.weight(.medium))
+                                Text("一键打包方案、常用语与快捷码为 .freekeybackup，零云端上传")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "archivebox")
+                                .foregroundStyle(.tint)
+                        }
+                    }
                 }
 
                 Section("我的方案（\(store.presets.count)）") {
@@ -119,6 +139,7 @@ struct GalleryView: View {
                             store: store,
                             onApply: { store.apply(id: preset.id) },
                             onEdit: { editingPreset = preset },
+                            onShareCode: { sharingPreset = preset },
                             onDuplicate: { _ = store.duplicate(id: preset.id) },
                             onRename: {
                                 renameDraft = preset.name
@@ -142,10 +163,28 @@ struct GalleryView: View {
             .navigationTitle("FreeKey")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        isShowingFileImporter = true
+                    Menu {
+                        Button {
+                            isShowingImportCodeSheet = true
+                        } label: {
+                            Label("导入分享码 / 二维码", systemImage: "qrcode.viewfinder")
+                        }
+
+                        Button {
+                            isShowingFileImporter = true
+                        } label: {
+                            Label("导入 .kbpack 文件", systemImage: "doc.badge.plus")
+                        }
+
+                        Divider()
+
+                        Button {
+                            isShowingBackupRestore = true
+                        } label: {
+                            Label("备份与恢复 (.freekeybackup)", systemImage: "archivebox")
+                        }
                     } label: {
-                        Label("导入", systemImage: "square.and.arrow.down")
+                        Label("导入与备份", systemImage: "square.and.arrow.down")
                     }
 
                     Button {
@@ -157,6 +196,15 @@ struct GalleryView: View {
             }
             .sheet(isPresented: $isShowingOnboarding) {
                 OnboardingSheet()
+            }
+            .sheet(item: $sharingPreset) { preset in
+                SharePresetSheet(preset: preset, store: store)
+            }
+            .sheet(isPresented: $isShowingImportCodeSheet) {
+                ImportPresetSheet(store: store)
+            }
+            .navigationDestination(isPresented: $isShowingBackupRestore) {
+                BackupRestoreView(store: store)
             }
             .fileImporter(
                 isPresented: $isShowingFileImporter,
@@ -217,6 +265,14 @@ struct GalleryView: View {
             }
             .onAppear {
                 syncStoreAlerts()
+                if store.pendingBackupURL != nil {
+                    isShowingBackupRestore = true
+                }
+            }
+            .onChange(of: store.pendingBackupURL) { _, newValue in
+                if newValue != nil {
+                    isShowingBackupRestore = true
+                }
             }
             .onChange(of: store.lastImportedPresetName) { _, newValue in
                 guard let name = newValue else { return }
@@ -261,6 +317,7 @@ private struct PresetCardRow: View {
     let store: PresetGalleryStore
     let onApply: () -> Void
     let onEdit: () -> Void
+    let onShareCode: () -> Void
     let onDuplicate: () -> Void
     let onRename: () -> Void
     let onDelete: () -> Void
@@ -300,6 +357,9 @@ private struct PresetCardRow: View {
                     }
                     Button(action: onDuplicate) {
                         Label("复制副本", systemImage: "doc.on.doc")
+                    }
+                    Button(action: onShareCode) {
+                        Label("分享二维码 / 分享码", systemImage: "qrcode")
                     }
                     ShareLink(
                         item: KBPackTransferable(presetId: preset.id, store: store),

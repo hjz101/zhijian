@@ -220,6 +220,24 @@ final class LiveTestSession {
             } else {
                 forwardToEngineOrQueue(.character(value))
             }
+        case .macro(let steps):
+            if isEngineReady, let coordinator {
+                apply(coordinator.handle(.macro(steps)))
+            }
+            let plan = MacroExecutor.buildPlan(
+                steps: steps,
+                clipboardTextProvider: { UIPasteboard.general.string }
+            )
+            for op in plan.operations {
+                switch op {
+                case let .insertText(value):
+                    insertAtCursor(value)
+                case let .deleteBackward(count):
+                    deleteBeforeCursor(count: count)
+                case let .moveCursor(delta):
+                    moveCursor(delta: delta)
+                }
+            }
         case .insertText, .backspace, .space, .enter:
             forwardToEngineOrQueue(action)
         }
