@@ -4,12 +4,13 @@ import Foundation
 public enum StarterTemplates {
     private static let referenceDate = Date(timeIntervalSince1970: 1_766_102_400)
 
-    /// All 4 built-in starter templates shipped with FreeKey v1.
+    /// All 5 built-in starter templates shipped with FreeKey.
     public static let all: [KeyboardPreset] = [
         standard26Key(),
         largeKeyAntiMistouch(),
         oneHandedRight(),
         translucentGlass(),
+        t9NineKey(),
     ]
 
     /// 1. 标准极简 26 键
@@ -710,6 +711,148 @@ public enum StarterTemplates {
         }
 
         return KeyLayer(id: .numbers, keys: keys)
+    }
+
+    /// 5. 九宫格 9 键拼音
+    public static func t9NineKey() -> KeyboardPreset {
+        let base = standard26Key()
+        return KeyboardPreset(
+            schemaVersion: KeyboardPreset.currentSchemaVersion,
+            id: UUID(uuidString: "11111111-1111-1111-1111-111111111105")!,
+            name: "九宫格 9 键",
+            updatedAt: referenceDate,
+            inputModeId: "zh_pinyin_9",
+            canvas: CanvasConfig(
+                portraitHeight: 244,
+                landscapeHeight: 176,
+                topBarHeight: 56,
+                snapGapRadius: 12,
+                defaultSchemaId: BuiltinRimeSchema.t9.rawValue
+            ),
+            layers: [
+                .main: makeT9MainLayer(templateIndex: 5),
+                .symbols: makeSymbolsLayer(templateIndex: 5),
+                .numbers: makeNumbersLayer(templateIndex: 5),
+            ],
+            skin: base.skin
+        )
+    }
+
+    private static func makeT9MainLayer(templateIndex: Int) -> KeyLayer {
+        var keys: [CanvasKeySpec] = []
+        var seq = 1
+        func nextID() -> UUID {
+            defer { seq += 1 }
+            return makeKeyID(templateIndex: templateIndex, layer: .main, index: seq)
+        }
+
+        let sideMargin = 0.015
+        let topMargin = 0.02
+        let colGap = 0.014
+        let rowGap = 0.024
+        let innerW = 1.0 - 2.0 * sideMargin
+        let rowH = (1.0 - 2.0 * topMargin - 3.0 * rowGap) / 4.0
+        func rowY(_ row: Int) -> Double { topMargin + Double(row) * (rowH + rowGap) }
+
+        // 5 columns: left punct (0.14) + 3 T9 cols (0.24 each) + right action (0.14)
+        let colFractions: [Double] = [0.14, 0.24, 0.24, 0.24, 0.14]
+        let availW = innerW - 4.0 * colGap
+        let colW = colFractions.map { $0 * availW }
+        var colX: [Double] = []
+        var cursor = sideMargin
+        for w in colW {
+            colX.append(cursor)
+            cursor += w + colGap
+        }
+
+        let leftPuncts: [(String, KeyAction)] = [
+            ("，", .insertText("，")),
+            ("。", .insertText("。")),
+            ("？", .insertText("？")),
+        ]
+        for (row, item) in leftPuncts.enumerated() {
+            keys.append(CanvasKeySpec(
+                id: nextID(),
+                frame: NormalizedRect(x: colX[0], y: rowY(row), width: colW[0], height: rowH),
+                label: item.0,
+                primaryAction: item.1
+            ))
+        }
+
+        // 3x3 T9 grid (row 0..2, col 1..3)
+        let t9Grid: [[(label: String, action: KeyAction, swipeUp: String?)]] = [
+            [
+                ("分词", .character("'"), "1"),
+                ("ABC", .character("2"), "2"),
+                ("DEF", .character("3"), "3"),
+            ],
+            [
+                ("GHI", .character("4"), "4"),
+                ("JKL", .character("5"), "5"),
+                ("MNO", .character("6"), "6"),
+            ],
+            [
+                ("PQRS", .character("7"), "7"),
+                ("TUV", .character("8"), "8"),
+                ("WXYZ", .character("9"), "9"),
+            ],
+        ]
+        for row in 0..<3 {
+            for col in 0..<3 {
+                let cell = t9Grid[row][col]
+                keys.append(CanvasKeySpec(
+                    id: nextID(),
+                    frame: NormalizedRect(x: colX[col + 1], y: rowY(row), width: colW[col + 1], height: rowH),
+                    label: cell.label,
+                    swipeUpLabel: cell.swipeUp,
+                    primaryAction: cell.action,
+                    swipeUpAction: cell.swipeUp.map { .insertText($0) }
+                ))
+            }
+        }
+
+        // Right column: backspace, symbols, emoji
+        keys.append(CanvasKeySpec(
+            id: nextID(),
+            frame: NormalizedRect(x: colX[4], y: rowY(0), width: colW[4], height: rowH),
+            label: "⌫",
+            primaryAction: .backspace
+        ))
+        keys.append(CanvasKeySpec(
+            id: nextID(),
+            frame: NormalizedRect(x: colX[4], y: rowY(1), width: colW[4], height: rowH),
+            label: "符",
+            primaryAction: .switchLayer(.symbols)
+        ))
+        keys.append(CanvasKeySpec(
+            id: nextID(),
+            frame: NormalizedRect(x: colX[4], y: rowY(2), width: colW[4], height: rowH),
+            label: "😊",
+            primaryAction: .openEmojiPanel
+        ))
+
+        // Row 3 bottom bar: 123, 🌐, 中/英, 空格, 换行
+        let bottomSpec: [(String, KeyAction, Double)] = [
+            ("123", .switchLayer(.numbers), 0.14),
+            ("🌐", .nextKeyboard, 0.12),
+            ("中/英", .toggleLanguage, 0.16),
+            ("空格", .space, 0.36),
+            ("换行", .enter, 0.22),
+        ]
+        let bottomAvail = innerW - Double(bottomSpec.count - 1) * colGap
+        var bx = sideMargin
+        for item in bottomSpec {
+            let w = bottomAvail * item.2
+            keys.append(CanvasKeySpec(
+                id: nextID(),
+                frame: NormalizedRect(x: bx, y: rowY(3), width: w, height: rowH),
+                label: item.0,
+                primaryAction: item.1
+            ))
+            bx += w + colGap
+        }
+
+        return KeyLayer(id: .main, keys: keys)
     }
 
     private static func makeKeyID(templateIndex: Int, layer: LayerId, index: Int) -> UUID {

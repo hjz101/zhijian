@@ -23,17 +23,85 @@ public struct RimePackSummary: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// Built-in MIT Rime schemas sharing the single compiled `freekey_pinyin.table.bin`.
+public enum BuiltinRimeSchema: String, Codable, Hashable, Sendable, CaseIterable, Identifiable {
+    case pinyin = "freekey_pinyin"
+    case xiaohe = "freekey_xiaohe"
+    case ziranma = "freekey_ziranma"
+    case t9 = "freekey_t9"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .pinyin: return "自由全拼"
+        case .xiaohe: return "小鹤双拼"
+        case .ziranma: return "自然码双拼"
+        case .t9: return "九宫格 9 键"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .pinyin: return "6.5 万高频简体全拼（默认）"
+        case .xiaohe: return "双拼 · 共享内置 6.5 万高频词库"
+        case .ziranma: return "双拼 · 共享内置 6.5 万高频词库"
+        case .t9: return "9 键数字拼音 · 适配九宫格模板"
+        }
+    }
+}
+
+/// One slot in the user's quick-cycle Rime schema bar (up to 3 slots).
+public enum RimeSchemaSlot: Codable, Hashable, Sendable, Identifiable {
+    case builtin(schemaId: String, name: String)
+    case external(packId: UUID)
+
+    public var id: String {
+        switch self {
+        case let .builtin(schemaId, _): return "builtin:\(schemaId)"
+        case let .external(packId): return "external:\(packId.uuidString)"
+        }
+    }
+
+    public static let defaultSlots: [RimeSchemaSlot] = [
+        .builtin(schemaId: BuiltinRimeSchema.pinyin.rawValue, name: BuiltinRimeSchema.pinyin.displayName),
+        .builtin(schemaId: BuiltinRimeSchema.xiaohe.rawValue, name: BuiltinRimeSchema.xiaohe.displayName),
+        .builtin(schemaId: BuiltinRimeSchema.t9.rawValue, name: BuiltinRimeSchema.t9.displayName),
+    ]
+}
+
 /// Atomic index stored at `AppGroup/rime_custom/rime_index.json`.
-/// `activePackId == nil` selects the built-in MIT Simplified Chinese dictionary.
+/// `activePackId == nil` selects `activeBuiltinSchemaId` from the built-in MIT schemas.
 public struct RimePackIndex: Codable, Hashable, Sendable {
     public var activePackId: UUID?
+    public var activeBuiltinSchemaId: String
+    public var quickSlots: [RimeSchemaSlot]
     public var version: UInt64
     public var packs: [RimePackSummary]
 
-    public init(activePackId: UUID? = nil, version: UInt64 = 0, packs: [RimePackSummary] = []) {
+    public init(
+        activePackId: UUID? = nil,
+        activeBuiltinSchemaId: String = BuiltinRimeSchema.pinyin.rawValue,
+        quickSlots: [RimeSchemaSlot] = RimeSchemaSlot.defaultSlots,
+        version: UInt64 = 0,
+        packs: [RimePackSummary] = []
+    ) {
         self.activePackId = activePackId
+        self.activeBuiltinSchemaId = activeBuiltinSchemaId
+        self.quickSlots = quickSlots
         self.version = version
         self.packs = packs
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.activePackId = try container.decodeIfPresent(UUID.self, forKey: .activePackId)
+        let builtin = try container.decodeIfPresent(String.self, forKey: .activeBuiltinSchemaId)
+        self.activeBuiltinSchemaId = (builtin?.isEmpty == false) ? builtin! : BuiltinRimeSchema.pinyin.rawValue
+        let slots = try container.decodeIfPresent([RimeSchemaSlot].self, forKey: .quickSlots)
+        self.quickSlots = (slots?.isEmpty == false) ? slots! : RimeSchemaSlot.defaultSlots
+        self.version = try container.decodeIfPresent(UInt64.self, forKey: .version) ?? 0
+        self.packs = try container.decodeIfPresent([RimePackSummary].self, forKey: .packs) ?? []
     }
 }
 
@@ -100,11 +168,45 @@ public final class RimePackStore: Sendable {
         return index
     }
 
+    @discardableResult
+    public func setActiveBuiltinSchema(_ schemaId: String) throws -> RimePackIndex {
+        var index = loadIndex()
+        let cleaned = schemaId.trimmingCharacters(in: .whitespacesAndNewlines)
+        index.activePackId = nil
+        index.activeBuiltinSchemaId = cleaned.isEmpty ? BuiltinRimeSchema.pinyin.rawValue : cleaned
+        index.version &+= 1
+        try writeIndex(index)
+        return index
+    }
+
+    @discardableResult
+    public func setQuickSlots(_ slots: [RimeSchemaSlot]) throws -> RimePackIndex {
+        var index = loadIndex()
+        var deduplicated: [RimeSchemaSlot] = []
+        for slot in slots {
+            if !deduplicated.contains(slot) {
+                deduplicated.append(slot)
+            }
+            if deduplicated.count == 3 { break }
+        }
+        index.quickSlots = deduplicated.isEmpty ? RimeSchemaSlot.defaultSlots : deduplicated
+        index.version &+= 1
+        try writeIndex(index)
+        return index
+    }
+
     /// Updates `rime_index.json` atomically BEFORE removing pack files so read-only extensions never see dangling entries.
     @discardableResult
     public func deletePack(id: UUID) throws -> RimePackIndex {
         var index = loadIndex()
         index.packs.removeAll { $0.id == id }
+        index.quickSlots.removeAll { slot in
+            if case let .external(packId) = slot { return packId == id }
+            return false
+        }
+        if index.quickSlots.isEmpty {
+            index.quickSlots = RimeSchemaSlot.defaultSlots
+        }
         if index.activePackId == id {
             index.activePackId = nil
         }

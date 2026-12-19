@@ -32,6 +32,8 @@ public enum KeyAction: Codable, Hashable, Sendable {
     case toggleOneHanded
     case openSnippets
     case openClipboardHistory
+    case openEmojiPanel
+    case cycleInputSchema
 }
 
 /// Canvas rectangle in normalized coordinates `[0, 1]` relative to the key area.

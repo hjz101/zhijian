@@ -33,10 +33,12 @@ public enum OneHandedMode: String, Codable, Hashable, Sendable, CaseIterable {
 /// Built-in quick button roles available in the fixed top toolbar.
 public enum ToolbarItemKind: String, Codable, Hashable, Sendable, CaseIterable {
     case switchPreset
+    case emoji
     case snippets
     case clipboardHistory
     case oneHandedMode
     case toggleLanguage
+    case cycleSchema
     case symbolsLayer
     case numbersLayer
     case pasteClipboard
@@ -67,7 +69,7 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
         self.action = action
     }
 
-    /// All 10 supported toolbar items (6 enabled by default, 4 disabled by default).
+    /// All 12 supported toolbar items (7 enabled by default, 5 disabled by default).
     public static let defaultItems: [ToolbarItemSpec] = [
         ToolbarItemSpec(
             kind: .switchPreset,
@@ -75,6 +77,13 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
             systemImage: "square.stack.3d.up",
             isEnabled: true,
             action: .switchPreset
+        ),
+        ToolbarItemSpec(
+            kind: .emoji,
+            title: "表情",
+            systemImage: "face.smiling",
+            isEnabled: true,
+            action: .openEmojiPanel
         ),
         ToolbarItemSpec(
             kind: .snippets,
@@ -110,6 +119,13 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
             systemImage: "keyboard.chevron.compact.down",
             isEnabled: true,
             action: .dismissKeyboard
+        ),
+        ToolbarItemSpec(
+            kind: .cycleSchema,
+            title: "输入法",
+            systemImage: "arrow.triangle.2.circlepath",
+            isEnabled: false,
+            action: .cycleInputSchema
         ),
         ToolbarItemSpec(
             kind: .symbolsLayer,
@@ -184,6 +200,9 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
     public var snapGapRadius: Double
     public var toolbarItems: [ToolbarItemSpec]
     public var autoHideRedundantGlobe: Bool
+    public var autoPairPunctuation: Bool
+    public var enableEmojiCandidates: Bool
+    public var defaultSchemaId: String?
 
     public init(
         portraitHeight: Double = 228.0,
@@ -191,7 +210,10 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
         topBarHeight: Double = 56.0,
         snapGapRadius: Double = 12.0,
         toolbarItems: [ToolbarItemSpec] = ToolbarItemSpec.defaultItems,
-        autoHideRedundantGlobe: Bool = true
+        autoHideRedundantGlobe: Bool = true,
+        autoPairPunctuation: Bool = true,
+        enableEmojiCandidates: Bool = true,
+        defaultSchemaId: String? = nil
     ) {
         self.portraitHeight = portraitHeight
         self.landscapeHeight = landscapeHeight
@@ -199,6 +221,9 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
         self.snapGapRadius = snapGapRadius
         self.toolbarItems = toolbarItems
         self.autoHideRedundantGlobe = autoHideRedundantGlobe
+        self.autoPairPunctuation = autoPairPunctuation
+        self.enableEmojiCandidates = enableEmojiCandidates
+        self.defaultSchemaId = defaultSchemaId
     }
 
     public init(from decoder: any Decoder) throws {
@@ -211,19 +236,26 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
             topBarHeight: try container.decode(Double.self, forKey: .topBarHeight),
             snapGapRadius: try container.decode(Double.self, forKey: .snapGapRadius),
             toolbarItems: migratedItems,
-            autoHideRedundantGlobe: try container.decodeIfPresent(Bool.self, forKey: .autoHideRedundantGlobe) ?? true
+            autoHideRedundantGlobe: try container.decodeIfPresent(Bool.self, forKey: .autoHideRedundantGlobe) ?? true,
+            autoPairPunctuation: try container.decodeIfPresent(Bool.self, forKey: .autoPairPunctuation) ?? true,
+            enableEmojiCandidates: try container.decodeIfPresent(Bool.self, forKey: .enableEmojiCandidates) ?? true,
+            defaultSchemaId: try container.decodeIfPresent(String.self, forKey: .defaultSchemaId)
         )
         self = raw.sanitized()
     }
 
     public func sanitized() -> CanvasConfig {
-        CanvasConfig(
+        let cleanSchema = defaultSchemaId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return CanvasConfig(
             portraitHeight: portraitHeight.clamped(to: Self.portraitHeightRange, fallback: 228.0),
             landscapeHeight: landscapeHeight.clamped(to: Self.landscapeHeightRange, fallback: 168.0),
             topBarHeight: topBarHeight.clamped(to: Self.topBarHeightRange, fallback: 56.0),
             snapGapRadius: snapGapRadius.clamped(to: Self.snapGapRadiusRange, fallback: 12.0),
             toolbarItems: toolbarItems,
-            autoHideRedundantGlobe: autoHideRedundantGlobe
+            autoHideRedundantGlobe: autoHideRedundantGlobe,
+            autoPairPunctuation: autoPairPunctuation,
+            enableEmojiCandidates: enableEmojiCandidates,
+            defaultSchemaId: (cleanSchema?.isEmpty == false) ? cleanSchema : nil
         )
     }
 }
