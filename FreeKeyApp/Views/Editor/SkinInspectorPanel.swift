@@ -5,7 +5,8 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// Skin studio panel for light/dark palettes, solid/gradient/photo backgrounds, global key styling, and feedback.
+/// Skin studio panel for light/dark palettes, solid/gradient/photo backgrounds, glass materials,
+/// font families, press animations, global keycap shapes/textures, status accent colors, and feedback.
 struct SkinInspectorPanel: View {
     private enum BackgroundMode: String, CaseIterable, Identifiable {
         case solid = "纯色"
@@ -28,6 +29,7 @@ struct SkinInspectorPanel: View {
 
     @Bindable var viewModel: EditorViewModel
     @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var selectedTextureItem: PhotosPickerItem?
     @State private var keyStyleTarget: KeyStyleTarget = .normal
 
     private var isDark: Bool { viewModel.isPreviewDark }
@@ -68,6 +70,74 @@ struct SkinInspectorPanel: View {
                     .pickerStyle(.segmented)
 
                     backgroundControls
+
+                    Toggle(
+                        "键盘底板毛玻璃",
+                        isOn: Binding(
+                            get: { palette.backdropGlassEnabled },
+                            set: { enabled in updatePalette { $0.backdropGlassEnabled = enabled } }
+                        )
+                    )
+                }
+                .padding(.vertical, 4)
+            }
+
+            GroupBox("材质、字体与按压动效") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("按键材质")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker(
+                            "按键材质",
+                            selection: Binding(
+                                get: { palette.keySurfaceMaterial },
+                                set: { material in updatePalette { $0.keySurfaceMaterial = material } }
+                            )
+                        ) {
+                            Text("实色").tag(KeySurfaceMaterial.solid)
+                            Text("磨砂玻璃").tag(KeySurfaceMaterial.frostedGlass)
+                            Text("液态玻璃").tag(KeySurfaceMaterial.liquidGlass)
+                        }
+                        .pickerStyle(.menu)
+                    }
+
+                    HStack {
+                        Text("按键字体")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker(
+                            "按键字体",
+                            selection: Binding(
+                                get: { palette.fontFamily },
+                                set: { family in updatePalette { $0.fontFamily = family } }
+                            )
+                        ) {
+                            Text("系统默认").tag(KeyFontFamily.system)
+                            Text("圆体").tag(KeyFontFamily.rounded)
+                            Text("衬线").tag(KeyFontFamily.serif)
+                            Text("等宽").tag(KeyFontFamily.monospaced)
+                        }
+                        .pickerStyle(.menu)
+                    }
+
+                    HStack {
+                        Text("按压动效")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker(
+                            "按压动效",
+                            selection: Binding(
+                                get: { palette.pressAnimation },
+                                set: { anim in updatePalette { $0.pressAnimation = anim } }
+                            )
+                        ) {
+                            Text("无").tag(KeyPressAnimation.none)
+                            Text("回弹缩放").tag(KeyPressAnimation.scaleBounce)
+                            Text("光晕脉冲").tag(KeyPressAnimation.glowPulse)
+                        }
+                        .pickerStyle(.menu)
+                    }
                 }
                 .padding(.vertical, 4)
             }
@@ -82,6 +152,46 @@ struct SkinInspectorPanel: View {
                     .pickerStyle(.segmented)
 
                     let style = (keyStyleTarget == .normal) ? palette.keyStyle : palette.specialKeyStyle
+
+                    HStack {
+                        Text("按键形状")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker(
+                            "按键形状",
+                            selection: Binding(
+                                get: { style.keyShape },
+                                set: { shape in updateKeyStyle { $0.keyShape = shape } }
+                            )
+                        ) {
+                            Text("圆角矩形").tag(KeyShape.roundedRect)
+                            Text("胶囊").tag(KeyShape.capsule)
+                            Text("圆形").tag(KeyShape.circle)
+                        }
+                        .pickerStyle(.menu)
+                    }
+
+                    HStack {
+                        Text("键帽贴图")
+                            .font(.subheadline)
+                        Spacer()
+                        if let tex = style.textureAssetName, !tex.isEmpty {
+                            Text("已设置")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("清除") {
+                                updateKeyStyle { $0.textureAssetName = nil }
+                            }
+                            .font(.caption)
+                            .buttonStyle(.borderless)
+                        }
+                        PhotosPicker(selection: $selectedTextureItem, matching: .images) {
+                            Text(style.textureAssetName == nil ? "选择贴图" : "更换")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
 
                     colorPickerRow("按键填充", hex: style.fillColor) { hex in
                         updateKeyStyle { $0.fillColor = hex }
@@ -130,12 +240,49 @@ struct SkinInspectorPanel: View {
                     )
 
                     Toggle(
-                        "显示上下划副标",
+                        "显示四向划动副标",
                         isOn: Binding(
                             get: { palette.showSwipeSubLabels },
                             set: { enabled in updatePalette { $0.showSwipeSubLabels = enabled } }
                         )
                     )
+                }
+                .padding(.vertical, 4)
+            }
+
+            GroupBox("状态强调色（中/英与分层指示）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    optionalAccentColorRow(
+                        title: "英文模式强调色",
+                        hex: palette.englishAccentColor,
+                        defaultHex: "#0EA5E9"
+                    ) { newHex in
+                        updatePalette { $0.englishAccentColor = newHex }
+                    }
+
+                    optionalAccentColorRow(
+                        title: "主层强调色",
+                        hex: palette.layerAccentColors?[.main],
+                        defaultHex: "#6366F1"
+                    ) { newHex in
+                        updateLayerAccent(.main, hex: newHex)
+                    }
+
+                    optionalAccentColorRow(
+                        title: "符号层强调色",
+                        hex: palette.layerAccentColors?[.symbols],
+                        defaultHex: "#F59E0B"
+                    ) { newHex in
+                        updateLayerAccent(.symbols, hex: newHex)
+                    }
+
+                    optionalAccentColorRow(
+                        title: "数字层强调色",
+                        hex: palette.layerAccentColors?[.numbers],
+                        defaultHex: "#10B981"
+                    ) { newHex in
+                        updateLayerAccent(.numbers, hex: newHex)
+                    }
                 }
                 .padding(.vertical, 4)
             }
@@ -224,6 +371,24 @@ struct SkinInspectorPanel: View {
                         return
                     }
                     try await viewModel.setBackgroundImage(data, forLight: targetIsLight)
+                } catch {
+                    viewModel.errorMessage = error.localizedDescription
+                }
+            }
+        }
+        .onChange(of: selectedTextureItem) { _, newItem in
+            guard let newItem else { return }
+            let target: KeycapTextureTarget = keyStyleTarget == .normal
+                ? .globalNormal(isDark: viewModel.isPreviewDark)
+                : .globalSpecial(isDark: viewModel.isPreviewDark)
+            Task {
+                defer { selectedTextureItem = nil }
+                do {
+                    guard let data = try await newItem.loadTransferable(type: Data.self) else {
+                        viewModel.errorMessage = BackgroundImageError.invalidImageData.localizedDescription
+                        return
+                    }
+                    try await viewModel.setKeycapTexture(data, target: target)
                 } catch {
                     viewModel.errorMessage = error.localizedDescription
                 }
@@ -396,6 +561,53 @@ struct SkinInspectorPanel: View {
                 mutate(&palette.keyStyle)
             } else {
                 mutate(&palette.specialKeyStyle)
+            }
+        }
+    }
+
+    private func updateLayerAccent(_ layer: LayerId, hex: HexColor?) {
+        updatePalette { palette in
+            var map = palette.layerAccentColors ?? [:]
+            map[layer] = hex
+            palette.layerAccentColors = map.isEmpty ? nil : map
+        }
+    }
+
+    private func optionalAccentColorRow(
+        title: String,
+        hex: HexColor?,
+        defaultHex: HexColor,
+        onChange: @escaping (HexColor?) -> Void
+    ) -> some View {
+        HStack {
+            Text(title)
+                .font(.subheadline)
+            Spacer()
+            if let hex {
+                ColorPicker(
+                    "",
+                    selection: Binding(
+                        get: { Color.fromHex(hex) },
+                        set: { newColor in
+                            if let encoded = newColor.toHexString(includeAlpha: false) {
+                                onChange(encoded)
+                            }
+                        }
+                    )
+                )
+                .labelsHidden()
+                Button("清除") {
+                    onChange(nil)
+                }
+                .font(.caption)
+                .buttonStyle(.borderless)
+            } else {
+                Button("启用") {
+                    onChange(defaultHex)
+                }
+                .font(.caption)
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
             }
         }
     }

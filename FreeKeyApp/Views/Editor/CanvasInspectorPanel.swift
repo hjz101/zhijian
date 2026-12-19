@@ -180,6 +180,66 @@ struct CanvasInspectorPanel: View {
                 .padding(.vertical, 4)
             }
 
+            GroupBox("人体工学热力图（纯本地）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(
+                        isOn: Binding(
+                            get: { viewModel.draft.canvas.touchHeatmapEnabled },
+                            set: { enabled in
+                                viewModel.mutateDraft { $0.canvas.touchHeatmapEnabled = enabled }
+                            }
+                        )
+                    ) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("启用本地落点统计")
+                                .font(.subheadline)
+                            Text("仅记录按键相对落点偏移，不保存输入文字或时间，且不参与备份导出")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    let totalSamples = viewModel.touchHeatmap?.totalSampleCount ?? 0
+                    let activeLayerKeyCount = viewModel.activeLayerHeatmapStats.count
+                    HStack {
+                        Text("累计采样：\(totalSamples) 次（当前层 \(activeLayerKeyCount) 个按键）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("刷新") {
+                            viewModel.reloadHeatmap()
+                        }
+                        .font(.caption)
+                        .buttonStyle(.borderless)
+                    }
+
+                    Toggle("在画布上显示落点偏移向量", isOn: $viewModel.showHeatmapOverlay)
+                        .font(.subheadline)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            _ = viewModel.applyErgonomicAdjustment()
+                        } label: {
+                            Label("一键人体工学微调", systemImage: "wand.and.stars")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(totalSamples < 5)
+
+                        Button(role: .destructive) {
+                            viewModel.resetHeatmap()
+                        } label: {
+                            Label("清空热力图数据", systemImage: "trash")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(totalSamples == 0)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
             Button(role: .destructive) {
                 isShowingResetConfirm = true
             } label: {

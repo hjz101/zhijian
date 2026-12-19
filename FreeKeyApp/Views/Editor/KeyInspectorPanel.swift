@@ -1,8 +1,21 @@
 import KeyboardCore
+import PhotosUI
 import SwiftUI
 
-/// Property inspector for the selected key: labels, primary/gesture actions, z-order, and style overrides.
+/// Property inspector for the selected key: labels, SF Symbol icons, 4-way gestures,
+/// long-press candidate bubbles, z-order, and per-key style/shape/texture overrides.
 struct KeyInspectorPanel: View {
+    private static let quickSymbols = [
+        "delete.left", "return", "globe", "hand.draw",
+        "face.smiling", "doc.on.clipboard", "sparkles", "space",
+    ]
+
+    private static let candidatePresets: [(title: String, items: [String])] = [
+        ("标点变体", ["。", "，", "？", "！", "；", "："]),
+        ("拼音声调", ["ā", "á", "ǎ", "à"]),
+        ("货币符号", ["¥", "$", "€", "£"]),
+    ]
+
     @Bindable var viewModel: EditorViewModel
 
     var body: some View {
@@ -28,6 +41,54 @@ struct KeyInspectorPanel: View {
                             .textFieldStyle(.roundedBorder)
                         }
 
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("图标")
+                                    .font(.subheadline)
+                                    .frame(width: 60, alignment: .leading)
+                                TextField(
+                                    "SF Symbol 名称（可选）",
+                                    text: Binding(
+                                        get: { key.symbolName ?? "" },
+                                        set: { newValue in
+                                            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            viewModel.updateSelectedKey {
+                                                $0.symbolName = trimmed.isEmpty ? nil : trimmed
+                                            }
+                                        }
+                                    )
+                                )
+                                .textFieldStyle(.roundedBorder)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+
+                                if key.symbolName != nil {
+                                    Button("清除") {
+                                        viewModel.updateSelectedKey { $0.symbolName = nil }
+                                    }
+                                    .font(.caption)
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(Self.quickSymbols, id: \.self) { symbol in
+                                        Button {
+                                            viewModel.updateSelectedKey { $0.symbolName = symbol }
+                                        } label: {
+                                            Image(systemName: symbol)
+                                                .font(.caption)
+                                                .frame(width: 28, height: 24)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .tint(key.symbolName == symbol ? .accentColor : .secondary)
+                                        .controlSize(.mini)
+                                    }
+                                }
+                            }
+                        }
+
                         KeyActionEditor(
                             title: "主动作",
                             action: Binding(
@@ -45,7 +106,7 @@ struct KeyInspectorPanel: View {
                     .padding(.vertical, 4)
                 }
 
-                DisclosureGroup("手势动作（上划 / 下划 / 长按）") {
+                DisclosureGroup("手势动作（四向划动 / 长按 / 多候选）") {
                     VStack(alignment: .leading, spacing: 12) {
                         OptionalGestureEditor(
                             title: "上划",
@@ -80,6 +141,38 @@ struct KeyInspectorPanel: View {
                         Divider()
 
                         OptionalGestureEditor(
+                            title: "左划",
+                            label: key.swipeLeftLabel,
+                            action: key.swipeLeftAction,
+                            onLabelChange: { text in
+                                viewModel.updateSelectedKey {
+                                    $0.swipeLeftLabel = text.isEmpty ? nil : text
+                                }
+                            },
+                            onActionChange: { action in
+                                viewModel.updateSelectedKey { $0.swipeLeftAction = action }
+                            }
+                        )
+
+                        Divider()
+
+                        OptionalGestureEditor(
+                            title: "右划",
+                            label: key.swipeRightLabel,
+                            action: key.swipeRightAction,
+                            onLabelChange: { text in
+                                viewModel.updateSelectedKey {
+                                    $0.swipeRightLabel = text.isEmpty ? nil : text
+                                }
+                            },
+                            onActionChange: { action in
+                                viewModel.updateSelectedKey { $0.swipeRightAction = action }
+                            }
+                        )
+
+                        Divider()
+
+                        OptionalGestureEditor(
                             title: "长按",
                             label: nil,
                             showsLabelField: false,
@@ -89,6 +182,10 @@ struct KeyInspectorPanel: View {
                                 viewModel.updateSelectedKey { $0.longPressAction = action }
                             }
                         )
+
+                        Divider()
+
+                        longPressCandidatesEditor(for: key)
                     }
                     .padding(.top, 8)
                 }
@@ -96,7 +193,7 @@ struct KeyInspectorPanel: View {
                 .padding(.vertical, 10)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
 
-                DisclosureGroup("单键样式覆写") {
+                DisclosureGroup("单键样式覆写（含形状与贴图）") {
                     StyleOverrideEditor(
                         viewModel: viewModel,
                         override: key.styleOverride,
@@ -112,7 +209,7 @@ struct KeyInspectorPanel: View {
                     Image(systemName: "hand.tap")
                         .font(.title2)
                         .foregroundStyle(.secondary)
-                    Text("点选画布上的按键即可编辑标签、手势与外观")
+                    Text("点选画布上的按键即可编辑标签、图标、四向手势与外观")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -129,6 +226,51 @@ struct KeyInspectorPanel: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private func longPressCandidatesEditor(for key: CanvasKeySpec) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("长按多候选气泡（最多 10 项）")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                if let items = key.longPressCandidates, !items.isEmpty {
+                    Button("清除") {
+                        viewModel.updateSelectedKey { $0.longPressCandidates = nil }
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                }
+            }
+
+            TextField(
+                "用空格或逗号分隔，如：。 ， ？ ！",
+                text: Binding(
+                    get: { (key.longPressCandidates ?? []).joined(separator: " ") },
+                    set: { raw in
+                        let parsed = raw
+                            .split(whereSeparator: { $0 == " " || $0 == "," || $0 == "，" || $0 == "\n" })
+                            .map(String.init)
+                        viewModel.updateSelectedKey {
+                            $0.longPressCandidates = parsed.isEmpty ? nil : parsed
+                        }
+                    }
+                )
+            )
+            .textFieldStyle(.roundedBorder)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Self.candidatePresets, id: \.title) { preset in
+                        Button(preset.title) {
+                            viewModel.updateSelectedKey { $0.longPressCandidates = preset.items }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+            }
+        }
     }
 
     private var actionToolbar: some View {
@@ -182,9 +324,51 @@ private struct StyleOverrideEditor: View {
     @Bindable var viewModel: EditorViewModel
     let override: KeyStyleOverride?
     let baseStyle: KeyStyle
+    @State private var selectedTextureItem: PhotosPickerItem?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("按键形状")
+                    .font(.subheadline)
+                Spacer()
+                Picker(
+                    "按键形状",
+                    selection: Binding(
+                        get: { override?.keyShape },
+                        set: { shape in updateOverride { $0.keyShape = shape } }
+                    )
+                ) {
+                    Text("继承全局").tag(KeyShape?.none)
+                    Text("圆角矩形").tag(KeyShape?.some(.roundedRect))
+                    Text("胶囊").tag(KeyShape?.some(.capsule))
+                    Text("圆形").tag(KeyShape?.some(.circle))
+                }
+                .pickerStyle(.menu)
+            }
+
+            HStack {
+                Text("键帽贴图")
+                    .font(.subheadline)
+                Spacer()
+                if let tex = override?.textureAssetName, !tex.isEmpty {
+                    Text("已设置")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("清除") {
+                        updateOverride { $0.textureAssetName = nil }
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                }
+                PhotosPicker(selection: $selectedTextureItem, matching: .images) {
+                    Text(override?.textureAssetName == nil ? "选择贴图" : "更换")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+
             optionalColorRow(
                 title: "填充色",
                 value: override?.fillColor,
@@ -237,6 +421,21 @@ private struct StyleOverrideEditor: View {
                     viewModel.updateSelectedKey { $0.styleOverride = nil }
                 }
                 .font(.caption)
+            }
+        }
+        .onChange(of: selectedTextureItem) { _, newItem in
+            guard let newItem else { return }
+            Task {
+                defer { selectedTextureItem = nil }
+                do {
+                    guard let data = try await newItem.loadTransferable(type: Data.self) else {
+                        viewModel.errorMessage = BackgroundImageError.invalidImageData.localizedDescription
+                        return
+                    }
+                    try await viewModel.setKeycapTexture(data, target: .selectedKey)
+                } catch {
+                    viewModel.errorMessage = error.localizedDescription
+                }
             }
         }
     }
@@ -348,6 +547,8 @@ private struct StyleOverrideEditor: View {
             && override.cornerRadius == nil
             && override.fontSize == nil
             && override.subFontSize == nil
+            && override.keyShape == nil
+            && override.textureAssetName == nil
     }
 }
 
@@ -430,6 +631,7 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
     case openClipboardHistory = "剪贴板历史"
     case openEmojiPanel = "表情面板"
     case cycleInputSchema = "切换输入方案"
+    case toggleTrackpad = "触控板模式"
 
     var id: String { rawValue }
 
@@ -453,6 +655,7 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
         case .openClipboardHistory: self = .openClipboardHistory
         case .openEmojiPanel: self = .openEmojiPanel
         case .cycleInputSchema: self = .cycleInputSchema
+        case .toggleTrackpad: self = .toggleTrackpad
         }
     }
 
@@ -476,6 +679,7 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
         case .openClipboardHistory: return .openClipboardHistory
         case .openEmojiPanel: return .openEmojiPanel
         case .cycleInputSchema: return .cycleInputSchema
+        case .toggleTrackpad: return .toggleTrackpad
         }
     }
 }
@@ -556,7 +760,7 @@ private struct KeyActionEditor: View {
             case .backspace, .space, .enter, .shift, .toggleLanguage,
                  .switchPreset, .nextKeyboard, .dismissKeyboard, .pasteClipboard,
                  .toggleOneHanded, .openSnippets, .openClipboardHistory,
-                 .openEmojiPanel, .cycleInputSchema:
+                 .openEmojiPanel, .cycleInputSchema, .toggleTrackpad:
                 EmptyView()
             }
         }
