@@ -37,6 +37,8 @@ private enum CompactAction: Codable {
         case .cycleInputSchema: self = .tag("cs")
         case .toggleTrackpad: self = .tag("tp")
         case .macro(let steps): self = .macro(steps)
+        case .toggleTraditionalChinese: self = .tag("tc")
+        case .cycleUnicodeFontStyle: self = .tag("uf")
         }
     }
 
@@ -87,6 +89,8 @@ private enum CompactAction: Codable {
             case "em": return .openEmojiPanel
             case "cs": return .cycleInputSchema
             case "tp": return .toggleTrackpad
+            case "tc": return .toggleTraditionalChinese
+            case "uf": return .cycleUnicodeFontStyle
             default: return .insertText("")
             }
         }
@@ -201,6 +205,10 @@ private struct CompactCanvasConfig: Codable {
     var ds: String?
     /// Enabled toolbar item kinds in display order (titles/icons/actions restored from `ToolbarItemSpec.defaultItems`).
     var tb: [ToolbarItemKind]
+    var sp: Bool?
+    var tc: Bool?
+    var uf: UnicodeFontStyle?
+    var fp: FuzzyPinyinConfig?
 
     init(from config: CanvasConfig) {
         self.ph = Int(config.portraitHeight.rounded())
@@ -213,6 +221,10 @@ private struct CompactCanvasConfig: Codable {
         self.hm = config.touchHeatmapEnabled
         self.ds = config.defaultSchemaId
         self.tb = config.toolbarItems.filter(\.isEnabled).map(\.kind)
+        self.sp = config.autoSpaceBetweenCJKAndASCII ? true : nil
+        self.tc = config.traditionalChineseEnabled ? true : nil
+        self.uf = config.unicodeFontStyle == .normal ? nil : config.unicodeFontStyle
+        self.fp = config.fuzzyPinyin.hasAnyEnabled ? config.fuzzyPinyin : nil
     }
 
     func toCanvasConfig() -> CanvasConfig {
@@ -242,7 +254,11 @@ private struct CompactCanvasConfig: Codable {
             autoPairPunctuation: ap,
             enableEmojiCandidates: ee,
             defaultSchemaId: ds,
-            touchHeatmapEnabled: hm
+            touchHeatmapEnabled: hm,
+            fuzzyPinyin: fp ?? FuzzyPinyinConfig(),
+            autoSpaceBetweenCJKAndASCII: sp ?? false,
+            traditionalChineseEnabled: tc ?? false,
+            unicodeFontStyle: uf ?? .normal
         ).sanitized()
     }
 }

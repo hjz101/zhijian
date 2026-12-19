@@ -95,6 +95,8 @@ public enum KeyAction: Codable, Hashable, Sendable {
     case cycleInputSchema
     case toggleTrackpad
     case macro([MacroStep])
+    case toggleTraditionalChinese
+    case cycleUnicodeFontStyle
 
     public func sanitized() -> KeyAction {
         switch self {

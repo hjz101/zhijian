@@ -34,12 +34,14 @@ public struct CoordinatorOutput: Equatable, Sendable {
 }
 
 /// Bridges `KeyAction` events to the active `InputMethodEngine`, handling Chinese/English
-/// routing, custom phrase injection, inline calculator, punctuation auto-pairing,
+/// routing, custom phrase injection, inline calculator, RMB/lunar format conversion,
+/// simplified/traditional script conversion, fancy Unicode fonts, punctuation auto-pairing,
 /// Pinyin-to-Emoji suggestions, and committing top candidates before `.insertText`.
 public final class InputCoordinator {
     private enum VirtualCandidate {
         case customPhrase(expandedText: String, missingClipboard: Bool)
         case calculator(text: String)
+        case formatConversion(text: String)
         case emoji(String)
     }
 
@@ -48,6 +50,21 @@ public final class InputCoordinator {
 
     public var enableEmojiCandidates: Bool = true
     public var autoPairPunctuation: Bool = true
+    public var traditionalChineseEnabled: Bool = false {
+        didSet {
+            if traditionalChineseEnabled != oldValue, !currentPreedit.isEmpty {
+                rebuildMergedCandidates()
+            }
+        }
+    }
+    public var unicodeFontStyle: UnicodeFontStyle = .normal
+    public var fuzzyPinyin: FuzzyPinyinConfig = FuzzyPinyinConfig() {
+        didSet {
+            if fuzzyPinyin != oldValue {
+                engine.applyFuzzyPinyin(fuzzyPinyin)
+            }
+        }
+    }
     public var clipboardTextProvider: (() -> String?)?
 
     public var customPhrases: [CustomPhrase] = [] {
@@ -63,16 +80,17 @@ public final class InputCoordinator {
     private var currentPage: Int = 0
     private var rawInputBuffer: String = ""
     private var calculatorBuffer: String?
+    private var rmbBuffer: String?
 
     public var hasActiveComposition: Bool {
-        !currentPreedit.isEmpty || calculatorBuffer != nil
+        !currentPreedit.isEmpty || calculatorBuffer != nil || rmbBuffer != nil
     }
 
     public var isChineseActive: Bool {
         get { engine.isChineseActive }
         set {
             engine.isChineseActive = newValue
-            if !newValue && (!currentPreedit.isEmpty || calculatorBuffer != nil) {
+            if !newValue && (!currentPreedit.isEmpty || calculatorBuffer != nil || rmbBuffer != nil) {
                 clearComposition()
             }
         }
@@ -84,7 +102,7 @@ public final class InputCoordinator {
 
     public func setAsciiContext(_ isAscii: Bool) {
         isAsciiContext = isAscii
-        if isAscii && (!currentPreedit.isEmpty || calculatorBuffer != nil) {
+        if isAscii && (!currentPreedit.isEmpty || calculatorBuffer != nil || rmbBuffer != nil) {
             clearComposition()
         }
     }
@@ -92,7 +110,11 @@ public final class InputCoordinator {
     @discardableResult
     public func selectSchema(_ schemaId: String) -> Bool {
         clearComposition()
-        return engine.selectSchema(schemaId)
+        let ok = engine.selectSchema(schemaId)
+        if ok {
+            engine.applyFuzzyPinyin(fuzzyPinyin)
+        }
+        return ok
     }
 
     public func handle(_ action: KeyAction) -> CoordinatorOutput {
@@ -100,14 +122,30 @@ public final class InputCoordinator {
         if calculatorBuffer != nil {
             return handleInCalculatorMode(action)
         }
+        // Handle active RMB uppercase conversion session (`rmb` + digits/dot).
+        if rmbBuffer != nil {
+            return handleInRMBMode(action)
+        }
 
         switch action {
         case .character(let value):
             if value == "=" && currentPreedit.isEmpty && !isAsciiContext {
                 return enterCalculatorMode()
             }
+            // Transition into RMB mode when user already typed "rmb" and now taps a digit.
+            if !isAsciiContext && engine.isChineseActive
+                && rawInputBuffer == "rmb"
+                && value.count == 1, let ch = value.first, ch.isASCII, ch.isNumber {
+                engine.clearComposition()
+                return updateRMBBuffer("rmb" + value)
+            }
             if isAsciiContext || !engine.isChineseActive {
-                return maybeAutoPairOutput(for: value)
+                let styled = UnicodeStyleTransformer.transform(
+                    value,
+                    style: unicodeFontStyle,
+                    isAsciiContext: isAsciiContext
+                )
+                return maybeAutoPairOutput(for: styled)
             }
             if value.count == 1, let ch = value.first, ch.isASCII {
                 let wasEmpty = currentPreedit.isEmpty
@@ -126,10 +164,19 @@ public final class InputCoordinator {
             if literal == "=" && currentPreedit.isEmpty && !isAsciiContext {
                 return enterCalculatorMode()
             }
-            if currentPreedit.isEmpty {
-                return maybeAutoPairOutput(for: literal)
+            if !isAsciiContext && engine.isChineseActive
+                && rawInputBuffer == "rmb"
+                && literal.count == 1, let ch = literal.first, ch.isASCII, ch.isNumber {
+                engine.clearComposition()
+                return updateRMBBuffer("rmb" + literal)
             }
-            return commitTopCandidatesAndAppend(literal)
+            let transformed = isAsciiContext
+                ? literal
+                : UnicodeStyleTransformer.transform(literal, style: unicodeFontStyle, isAsciiContext: false)
+            if currentPreedit.isEmpty {
+                return maybeAutoPairOutput(for: transformed)
+            }
+            return commitTopCandidatesAndAppend(transformed)
 
         case .backspace:
             if isAsciiContext || !engine.isChineseActive || currentPreedit.isEmpty {
@@ -161,6 +208,14 @@ public final class InputCoordinator {
             }
             return stateOutput()
 
+        case .toggleTraditionalChinese:
+            traditionalChineseEnabled.toggle()
+            return stateOutput()
+
+        case .cycleUnicodeFontStyle:
+            unicodeFontStyle = unicodeFontStyle.nextCycled
+            return stateOutput()
+
         case .macro:
             if !currentPreedit.isEmpty {
                 return commitTopCandidatesAndAppend("")
@@ -190,12 +245,15 @@ public final class InputCoordinator {
             case let .customPhrase(expandedText, missingClipboard):
                 clearComposition()
                 return stateOutput(
-                    textToInsert: expandedText,
+                    textToInsert: convertScriptIfNeeded(expandedText),
                     missingClipboardForTemplate: missingClipboard
                 )
             case let .calculator(text):
                 clearCalculatorState()
                 return stateOutput(textToInsert: text)
+            case let .formatConversion(text):
+                clearComposition()
+                return stateOutput(textToInsert: convertScriptIfNeeded(text))
             case let .emoji(emoji):
                 clearComposition()
                 return stateOutput(textToInsert: emoji)
@@ -208,12 +266,37 @@ public final class InputCoordinator {
         return out
     }
 
+    /// Commits only the first or last character of the candidate at `index` ("以词定字") and clears composition.
+    public func selectCandidateCharacter(at index: Int, pickFirst: Bool) -> CoordinatorOutput {
+        guard let candidate = currentCandidates.first(where: { $0.index == index }),
+              !candidate.text.isEmpty else {
+            return stateOutput()
+        }
+        let chosen: Character? = pickFirst ? candidate.text.first : candidate.text.last
+        guard let chosen else { return stateOutput() }
+        clearComposition()
+        return stateOutput(textToInsert: String(chosen))
+    }
+
+    /// Deletes a user-dictionary candidate from the underlying engine (`index >= 0`) and refreshes candidates.
+    public func deleteCandidate(at index: Int) -> CoordinatorOutput {
+        guard index >= 0, calculatorBuffer == nil, rmbBuffer == nil else {
+            return stateOutput()
+        }
+        let out = apply(engine.deleteCandidate(at: index))
+        if !out.preedit.isEmpty {
+            syncRawInputBufferFromPreedit(out.preedit)
+        }
+        return out
+    }
+
     public func fetchCandidates(page: Int, pageSize: Int) -> [CandidateItem] {
-        engine.fetchCandidates(page: page, pageSize: pageSize)
+        engine.fetchCandidates(page: page, pageSize: pageSize).map(displayCandidate)
     }
 
     public func loadMoreCandidates(pageSize: Int = 9) -> CoordinatorOutput {
         guard calculatorBuffer == nil,
+              rmbBuffer == nil,
               !isAsciiContext,
               engine.isChineseActive,
               !currentPreedit.isEmpty,
@@ -235,7 +318,7 @@ public final class InputCoordinator {
         }
         currentPage = nextPage
         rimeCandidates.append(contentsOf: newItems)
-        currentCandidates.append(contentsOf: newItems)
+        currentCandidates.append(contentsOf: newItems.map(displayCandidate))
         hasMoreCandidates = pageResult.hasMore
         return stateOutput()
     }
@@ -243,6 +326,7 @@ public final class InputCoordinator {
     public func clearComposition() {
         engine.clearComposition()
         clearCalculatorState()
+        rmbBuffer = nil
         currentPreedit = ""
         currentCandidates = []
         rimeCandidates = []
@@ -250,6 +334,74 @@ public final class InputCoordinator {
         hasMoreCandidates = false
         currentPage = 0
         rawInputBuffer = ""
+    }
+
+    // MARK: - Inline RMB Uppercase Mode (`rmb123.45`)
+
+    private func handleInRMBMode(_ action: KeyAction) -> CoordinatorOutput {
+        guard var buffer = rmbBuffer else { return stateOutput() }
+
+        switch action {
+        case .character(let value), .insertText(let value):
+            if value.count == 1, let ch = value.first,
+               (ch.isASCII && (ch.isNumber || ch == ".")),
+               buffer.count < 20 {
+                buffer.append(ch)
+                return updateRMBBuffer(buffer)
+            }
+            rmbBuffer = nil
+            clearComposition()
+            return stateOutput(textToInsert: buffer + value)
+
+        case .backspace:
+            buffer.removeLast()
+            if buffer.count <= 3 {
+                // Dropped back to "rmb" or shorter; exit RMB mode cleanly.
+                clearComposition()
+                return stateOutput()
+            }
+            return updateRMBBuffer(buffer)
+
+        case .space:
+            if let top = currentCandidates.first, top.index < 0 {
+                return selectCandidate(at: top.index)
+            }
+            clearComposition()
+            return stateOutput(textToInsert: buffer + " ")
+
+        case .enter:
+            if let top = currentCandidates.first, top.index < 0 {
+                return selectCandidate(at: top.index)
+            }
+            clearComposition()
+            return stateOutput(textToInsert: buffer + "\n")
+
+        case .switchLayer:
+            return stateOutput()
+
+        default:
+            clearComposition()
+            return handle(action)
+        }
+    }
+
+    private func updateRMBBuffer(_ buffer: String) -> CoordinatorOutput {
+        rmbBuffer = buffer
+        currentPreedit = buffer
+        virtualCandidates.removeAll(keepingCapacity: false)
+
+        let numberPart = String(buffer.dropFirst(3))
+        if let converted = FormatConverter.rmbUppercase(from: numberPart) {
+            let displayed = convertScriptIfNeeded(converted)
+            virtualCandidates[-1] = .formatConversion(text: converted)
+            currentCandidates = [
+                CandidateItem(index: -1, text: displayed, comment: "大写金额"),
+            ]
+        } else {
+            currentCandidates = []
+        }
+        hasMoreCandidates = false
+        return stateOutput()
     }
 
     // MARK: - Inline Calculator Mode
@@ -279,7 +431,6 @@ public final class InputCoordinator {
             if value.count == 1, let ch = value.first,
                InlineCalculator.isAllowedExpressionCharacter(ch),
                buffer.count <= InlineCalculator.maxLength {
-                // Only stay in calculator mode if the first char after '=' starts a numeric expression.
                 if buffer == "=", !(ch.isNumber || ch == "(" || ch == "-") {
                     clearCalculatorState()
                     return stateOutput(textToInsert: "=" + value)
@@ -313,7 +464,6 @@ public final class InputCoordinator {
             return stateOutput(textToInsert: buffer + "\n")
 
         case .switchLayer:
-            // Preserve active calculator buffer when user switches to symbols/numbers layer to tap operators.
             return stateOutput()
 
         default:
@@ -350,7 +500,20 @@ public final class InputCoordinator {
         return afterLeadingSign.contains { "+-*/×÷".contains($0) }
     }
 
-    // MARK: - Auto-Pair Punctuation & Candidate Merging
+    // MARK: - Script Conversion, Auto-Pair & Candidate Merging
+
+    private func convertScriptIfNeeded(_ text: String) -> String {
+        traditionalChineseEnabled ? ChineseScriptConverter.toTraditional(text) : text
+    }
+
+    private func displayCandidate(_ candidate: CandidateItem) -> CandidateItem {
+        guard traditionalChineseEnabled else { return candidate }
+        return CandidateItem(
+            index: candidate.index,
+            text: ChineseScriptConverter.toTraditional(candidate.text),
+            comment: candidate.comment
+        )
+    }
 
     private func maybeAutoPairOutput(for text: String) -> CoordinatorOutput {
         if autoPairPunctuation, let closing = PunctuationPairer.closingPair(for: text) {
@@ -381,14 +544,14 @@ public final class InputCoordinator {
         if !currentPreedit.isEmpty {
             if let top = currentCandidates.first, top.index < 0,
                case let .customPhrase(expanded, missing) = virtualCandidates[top.index] {
-                combined = expanded
+                combined = convertScriptIfNeeded(expanded)
                 missingClipboard = missing
                 clearComposition()
             } else {
                 for _ in 0..<16 {
                     let step = engine.selectCandidate(at: 0)
                     if let piece = step.committedText, !piece.isEmpty {
-                        combined += piece
+                        combined += convertScriptIfNeeded(piece)
                     } else {
                         break
                     }
@@ -430,15 +593,17 @@ public final class InputCoordinator {
         hasMoreCandidates = output.hasMoreCandidates
         currentPage = 0
 
+        let committed = output.committedText.map(convertScriptIfNeeded)
+
         if output.preedit.isEmpty {
             rawInputBuffer = ""
             currentCandidates = []
             virtualCandidates.removeAll(keepingCapacity: false)
-            return stateOutput(textToInsert: output.committedText)
+            return stateOutput(textToInsert: committed)
         }
 
         rebuildMergedCandidates()
-        return stateOutput(textToInsert: output.committedText)
+        return stateOutput(textToInsert: committed)
     }
 
     private func rebuildMergedCandidates() {
@@ -446,10 +611,11 @@ public final class InputCoordinator {
         var nextVirtualIndex = -1
         var merged: [CandidateItem] = []
 
-        // 1. Prepend matching personal custom phrases at index 0.
         let lookupKey = rawInputBuffer.isEmpty
             ? currentPreedit.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
             : rawInputBuffer
+
+        // 1. Prepend matching personal custom phrases at index 0.
         if !lookupKey.isEmpty, let matches = customPhraseIndex[lookupKey] {
             let topMatches = Array(matches.prefix(3))
             // Avoid reading UIPasteboard unless a matching phrase actually references {{clipboard}}.
@@ -463,13 +629,22 @@ public final class InputCoordinator {
                     expandedText: expanded.text,
                     missingClipboard: expanded.missingClipboard
                 )
-                merged.append(CandidateItem(index: idx, text: expanded.text, comment: "快捷词"))
+                merged.append(CandidateItem(index: idx, text: convertScriptIfNeeded(expanded.text), comment: "快捷词"))
             }
         }
 
-        // 2. Append Rime candidates.
+        // 1b. Inject lunar date candidate when user types "nl" in Chinese mode.
+        if lookupKey == "nl", !isAsciiContext, engine.isChineseActive {
+            let lunar = FormatConverter.lunarDateString()
+            let idx = nextVirtualIndex
+            nextVirtualIndex -= 1
+            virtualCandidates[idx] = .formatConversion(text: lunar)
+            merged.append(CandidateItem(index: idx, text: convertScriptIfNeeded(lunar), comment: "农历"))
+        }
+
+        // 2. Append Rime candidates (converted to Traditional if enabled).
         let customCount = merged.count
-        merged.append(contentsOf: rimeCandidates)
+        merged.append(contentsOf: rimeCandidates.map(displayCandidate))
 
         // 3. Inject up to 2 matching Emojis at slots 2-3 (never displacing index 0 Chinese text).
         if enableEmojiCandidates, !isAsciiContext, engine.isChineseActive {

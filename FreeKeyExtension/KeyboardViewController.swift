@@ -57,6 +57,9 @@ final class KeyboardViewController: UIInputViewController {
     private var sessionOverrideBuiltinSchemaId: String?
     private var failedExternalPackVersion: UInt64?
     private var desiredChineseActive = true
+    private var sessionTraditionalChinese: Bool?
+    private var sessionUnicodeFontStyle: UnicodeFontStyle?
+    private var suppressedAutoSpaceAfterBackspace = false
     private var lastIsAsciiContext: Bool?
     private var pendingKeyActions: [KeyAction] = []
     private var engineWarmupTask: Task<Void, Never>?
@@ -129,9 +132,17 @@ final class KeyboardViewController: UIInputViewController {
             }
         )
         canvasView.oneHandedMode = oneHandedMode
+        canvasView.isTraditionalChinese = effectiveTraditionalChinese
+        canvasView.unicodeFontStyle = effectiveUnicodeFontStyle
         canvasView.snippets = loadSnippetsReadOnly()
         canvasView.clipboardEntries = clipboardStore?.loadEntries() ?? []
         canvasView.recentEmojis = recentEmojis
+        canvasView.onSelectCandidateCharacter = { [weak self] index, pickFirst in
+            self?.handleSelectCandidateCharacter(at: index, pickFirst: pickFirst)
+        }
+        canvasView.onDeleteCandidate = { [weak self] index in
+            self?.handleDeleteCandidate(at: index)
+        }
         canvasView.onChangeOneHandedMode = { [weak self] mode in
             self?.setOneHandedMode(mode)
         }
@@ -283,6 +294,8 @@ final class KeyboardViewController: UIInputViewController {
             flushPendingHeatmapSamples()
             let schemaChanged = resolved.preset.canvas.defaultSchemaId != currentPreset.canvas.defaultSchemaId
             currentPreset = resolved.preset
+            sessionTraditionalChinese = nil
+            sessionUnicodeFontStyle = nil
             keyboardView?.preset = resolved.preset
             updateHeightConstraint()
             syncFeedbackView()
@@ -298,6 +311,8 @@ final class KeyboardViewController: UIInputViewController {
         flushPendingHeatmapSamples()
         UserDefaults.standard.set(id.uuidString, forKey: Self.extensionSelectedPresetIDKey)
         currentPreset = loaded
+        sessionTraditionalChinese = nil
+        sessionUnicodeFontStyle = nil
         keyboardView?.preset = loaded
         updateHeightConstraint()
         syncFeedbackView()
@@ -498,6 +513,7 @@ final class KeyboardViewController: UIInputViewController {
                 try await engine.prepareIfNeeded()
                 guard !Task.isCancelled else { return }
                 self.isEngineReady = true
+                self.syncCoordinatorSettings()
                 coordinator.setAsciiContext(self.isCurrentKeyboardTypeAscii)
                 self.drainPendingKeyActions()
                 self.engineWarmupTask = nil
@@ -621,6 +637,12 @@ final class KeyboardViewController: UIInputViewController {
         case .toggleTrackpad:
             swipeDeleteUndoStack.removeAll(keepingCapacity: false)
             // FreeCanvasKeyboardView.emitKeyAction owns toggling the trackpad overlay directly.
+
+        case .toggleTraditionalChinese:
+            handleToggleTraditionalChinese()
+
+        case .cycleUnicodeFontStyle:
+            handleCycleUnicodeFontStyle()
 
         case .toggleLanguage:
             handleLanguageToggle()
@@ -751,15 +773,50 @@ final class KeyboardViewController: UIInputViewController {
         pendingKeyActions.append(action)
     }
 
+    private var effectiveTraditionalChinese: Bool {
+        sessionTraditionalChinese ?? currentPreset.canvas.traditionalChineseEnabled
+    }
+
+    private var effectiveUnicodeFontStyle: UnicodeFontStyle {
+        sessionUnicodeFontStyle ?? currentPreset.canvas.unicodeFontStyle
+    }
+
+    private func handleToggleTraditionalChinese() {
+        let next = !effectiveTraditionalChinese
+        sessionTraditionalChinese = next
+        inputCoordinator?.traditionalChineseEnabled = next
+        keyboardView?.isTraditionalChinese = next
+        keyboardView?.showTransientBanner(next ? "已切换：繁体中文" : "已切换：简体中文")
+    }
+
+    private func handleCycleUnicodeFontStyle() {
+        let next = effectiveUnicodeFontStyle.nextStyle
+        sessionUnicodeFontStyle = next
+        inputCoordinator?.unicodeFontStyle = next
+        keyboardView?.unicodeFontStyle = next
+        keyboardView?.showTransientBanner("花样字体：\(next.displayName)")
+    }
+
     private func applyDirectFallback(for action: KeyAction) {
         switch action {
         case .character(let value), .insertText(let value):
-            textDocumentProxy.insertText(value)
+            let styled = UnicodeStyleTransformer.transform(
+                value,
+                style: effectiveUnicodeFontStyle,
+                isAsciiContext: isCurrentKeyboardTypeAscii
+            )
+            insertFormattedText(styled)
         case .backspace:
+            let before = textDocumentProxy.documentContextBeforeInput ?? ""
+            if before.hasSuffix(" ") {
+                suppressedAutoSpaceAfterBackspace = true
+            }
             textDocumentProxy.deleteBackward()
         case .space:
+            suppressedAutoSpaceAfterBackspace = false
             textDocumentProxy.insertText(" ")
         case .enter:
+            suppressedAutoSpaceAfterBackspace = false
             textDocumentProxy.insertText("\n")
         case .toggleLanguage:
             break
@@ -768,11 +825,42 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    private func insertFormattedText(_ text: String) {
+        guard !text.isEmpty else { return }
+        let outputText: String
+        if currentPreset.canvas.autoSpaceBetweenCJKAndASCII && !isCurrentKeyboardTypeAscii {
+            let before = textDocumentProxy.documentContextBeforeInput ?? ""
+            outputText = AutoSpacingFormatter.formatInsertion(
+                text,
+                precedingText: before,
+                suppressedAfterBackspace: suppressedAutoSpaceAfterBackspace
+            )
+        } else {
+            outputText = text
+        }
+        suppressedAutoSpaceAfterBackspace = false
+        textDocumentProxy.insertText(outputText)
+    }
+
     private func handleSelectCandidate(at index: Int) {
         guard isEngineReady, let coordinator = inputCoordinator else { return }
         swipeDeleteUndoStack.removeAll(keepingCapacity: false)
         triggerFeedbackIfAllowed()
         applyCoordinatorOutput(coordinator.selectCandidate(at: index))
+    }
+
+    private func handleSelectCandidateCharacter(at index: Int, pickFirst: Bool) {
+        guard isEngineReady, let coordinator = inputCoordinator else { return }
+        swipeDeleteUndoStack.removeAll(keepingCapacity: false)
+        triggerFeedbackIfAllowed()
+        applyCoordinatorOutput(coordinator.selectCandidateCharacter(at: index, pickFirst: pickFirst))
+    }
+
+    private func handleDeleteCandidate(at index: Int) {
+        guard isEngineReady, let coordinator = inputCoordinator else { return }
+        triggerFeedbackIfAllowed()
+        applyCoordinatorOutput(coordinator.deleteCandidate(at: index))
+        keyboardView?.showTransientBanner("已删除该候选词")
     }
 
     private func handleRequestMoreCandidates() {
@@ -868,10 +956,15 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func syncCoordinatorSettings() {
+        keyboardView?.isTraditionalChinese = effectiveTraditionalChinese
+        keyboardView?.unicodeFontStyle = effectiveUnicodeFontStyle
         guard let coordinator = inputCoordinator else { return }
         coordinator.customPhrases = loadCustomPhrasesReadOnly()
         coordinator.autoPairPunctuation = currentPreset.canvas.autoPairPunctuation
         coordinator.enableEmojiCandidates = currentPreset.canvas.enableEmojiCandidates
+        coordinator.traditionalChineseEnabled = effectiveTraditionalChinese
+        coordinator.unicodeFontStyle = effectiveUnicodeFontStyle
+        coordinator.fuzzyPinyin = currentPreset.canvas.fuzzyPinyin
         coordinator.clipboardTextProvider = { [weak self] in
             guard let self, self.hasFullAccess else { return nil }
             return UIPasteboard.general.string
@@ -1015,12 +1108,16 @@ final class KeyboardViewController: UIInputViewController {
 
     private func applyCoordinatorOutput(_ output: CoordinatorOutput) {
         if output.deleteBackwardCount > 0 {
+            if output.deleteBackwardCount == 1,
+               (textDocumentProxy.documentContextBeforeInput ?? "").hasSuffix(" ") {
+                suppressedAutoSpaceAfterBackspace = true
+            }
             for _ in 0..<output.deleteBackwardCount {
                 textDocumentProxy.deleteBackward()
             }
         }
         if let text = output.textToInsert, !text.isEmpty {
-            textDocumentProxy.insertText(text)
+            insertFormattedText(text)
             if output.cursorOffsetAfterInsert != 0 {
                 textDocumentProxy.adjustTextPosition(byCharacterOffset: output.cursorOffsetAfterInsert)
             }

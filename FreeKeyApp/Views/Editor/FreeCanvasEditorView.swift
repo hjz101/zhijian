@@ -14,6 +14,9 @@ final class LiveTestSession {
     var candidates: [CandidateItem] = []
     var hasMoreCandidates: Bool = false
     var isChineseActive: Bool = true
+    var isTraditionalChinese: Bool = false
+    var unicodeFontStyle: UnicodeFontStyle = .normal
+    var autoSpaceBetweenCJKAndASCII: Bool = false
     var isShifted: Bool = false
     var isCapsLocked: Bool = false
     var statusText: String = "未启动"
@@ -22,6 +25,7 @@ final class LiveTestSession {
     private var coordinator: InputCoordinator?
     private var isEngineReady = false
     private var warmupFailed = false
+    private var suppressedAutoSpaceAfterBackspace = false
     private var pendingActions: [KeyAction] = []
     private var warmupTask: Task<Void, Never>?
     private var lastShiftTapTime: TimeInterval = 0
@@ -39,13 +43,22 @@ final class LiveTestSession {
     func start(
         preferredBuiltinSchemaId: String? = nil,
         autoPairPunctuation: Bool = true,
-        enableEmojiCandidates: Bool = true
+        enableEmojiCandidates: Bool = true,
+        autoSpaceBetweenCJKAndASCII: Bool = false,
+        traditionalChineseEnabled: Bool = false,
+        unicodeFontStyle: UnicodeFontStyle = .normal,
+        fuzzyPinyin: FuzzyPinyinConfig = .none
     ) {
+        self.autoSpaceBetweenCJKAndASCII = autoSpaceBetweenCJKAndASCII
+        self.isTraditionalChinese = traditionalChineseEnabled
+        self.unicodeFontStyle = unicodeFontStyle
+        self.suppressedAutoSpaceAfterBackspace = false
         start(
             forceBundled: false,
             preferredBuiltinSchemaId: preferredBuiltinSchemaId,
             autoPairPunctuation: autoPairPunctuation,
-            enableEmojiCandidates: enableEmojiCandidates
+            enableEmojiCandidates: enableEmojiCandidates,
+            fuzzyPinyin: fuzzyPinyin
         )
     }
 
@@ -53,7 +66,8 @@ final class LiveTestSession {
         forceBundled: Bool,
         preferredBuiltinSchemaId: String? = nil,
         autoPairPunctuation: Bool = true,
-        enableEmojiCandidates: Bool = true
+        enableEmojiCandidates: Bool = true,
+        fuzzyPinyin: FuzzyPinyinConfig = .none
     ) {
         guard engine == nil, warmupTask == nil else { return }
         let fm = FileManager.default
@@ -113,6 +127,9 @@ final class LiveTestSession {
             : CustomPhraseStore.starterItems
         newCoordinator.autoPairPunctuation = autoPairPunctuation
         newCoordinator.enableEmojiCandidates = enableEmojiCandidates
+        newCoordinator.traditionalChineseEnabled = isTraditionalChinese
+        newCoordinator.unicodeFontStyle = unicodeFontStyle
+        newCoordinator.fuzzyPinyin = fuzzyPinyin
         newCoordinator.isChineseActive = isChineseActive
         engine = newEngine
         coordinator = newCoordinator
@@ -123,6 +140,7 @@ final class LiveTestSession {
                 try await newEngine.prepareIfNeeded()
                 guard !Task.isCancelled else { return }
                 self.isEngineReady = true
+                newCoordinator.fuzzyPinyin = fuzzyPinyin
                 if usingExternal {
                     self.statusText = "外部词库「\(selectedPackName ?? selectedSchema)」已就绪（试打不影响系统词库）"
                 } else {
@@ -141,7 +159,8 @@ final class LiveTestSession {
                         forceBundled: true,
                         preferredBuiltinSchemaId: preferredBuiltinSchemaId,
                         autoPairPunctuation: autoPairPunctuation,
-                        enableEmojiCandidates: enableEmojiCandidates
+                        enableEmojiCandidates: enableEmojiCandidates,
+                        fuzzyPinyin: fuzzyPinyin
                     )
                 } else {
                     self.warmupFailed = true
@@ -190,6 +209,12 @@ final class LiveTestSession {
         case .nextKeyboard, .switchPreset, .toggleOneHanded, .openSnippets,
              .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad:
             break
+        case .toggleTraditionalChinese:
+            isTraditionalChinese.toggle()
+            coordinator?.traditionalChineseEnabled = isTraditionalChinese
+        case .cycleUnicodeFontStyle:
+            unicodeFontStyle = unicodeFontStyle.nextStyle
+            coordinator?.unicodeFontStyle = unicodeFontStyle
         case .shift:
             handleShiftTap()
         case .moveCursor(let delta):
@@ -246,6 +271,16 @@ final class LiveTestSession {
     func selectCandidate(at index: Int) {
         guard isEngineReady, let coordinator else { return }
         apply(coordinator.selectCandidate(at: index))
+    }
+
+    func selectCandidateCharacter(at index: Int, pickFirst: Bool) {
+        guard isEngineReady, let coordinator else { return }
+        apply(coordinator.selectCandidateCharacter(at: index, pickFirst: pickFirst))
+    }
+
+    func deleteCandidate(at index: Int) {
+        guard isEngineReady, let coordinator else { return }
+        apply(coordinator.deleteCandidate(at: index))
     }
 
     func loadMoreCandidates() {
@@ -326,11 +361,14 @@ final class LiveTestSession {
     private func applyDirectFallback(for action: KeyAction) {
         switch action {
         case .character(let value), .insertText(let value):
-            insertAtCursor(value)
+            let styled = UnicodeStyleTransformer.transform(value, style: unicodeFontStyle, isAsciiContext: false)
+            insertAtCursor(styled)
         case .space:
-            insertAtCursor(" ")
+            suppressedAutoSpaceAfterBackspace = false
+            insertAtCursor(" ", allowAutoSpace: false)
         case .enter:
-            insertAtCursor("\n")
+            suppressedAutoSpaceAfterBackspace = false
+            insertAtCursor("\n", allowAutoSpace: false)
         case .backspace:
             deleteBeforeCursor(count: 1)
         default:
@@ -354,11 +392,23 @@ final class LiveTestSession {
         isChineseActive = output.isChineseActive
     }
 
-    private func insertAtCursor(_ value: String) {
+    private func insertAtCursor(_ value: String, allowAutoSpace: Bool = true) {
         let clamped = max(0, min(text.count, cursorOffset))
         let index = text.index(text.startIndex, offsetBy: clamped)
-        text.insert(contentsOf: value, at: index)
-        cursorOffset = clamped + value.count
+        let preceding = String(text[..<index])
+        let formatted: String
+        if allowAutoSpace && autoSpaceBetweenCJKAndASCII {
+            formatted = AutoSpacingFormatter.formatInsertion(
+                value,
+                precedingText: preceding,
+                suppressedAfterBackspace: suppressedAutoSpaceAfterBackspace
+            )
+        } else {
+            formatted = value
+        }
+        suppressedAutoSpaceAfterBackspace = false
+        text.insert(contentsOf: formatted, at: index)
+        cursorOffset = clamped + formatted.count
     }
 
     private func deleteBeforeCursor(count: Int) {
@@ -367,6 +417,10 @@ final class LiveTestSession {
         let startOffset = max(0, endOffset - count)
         let start = text.index(text.startIndex, offsetBy: startOffset)
         let end = text.index(text.startIndex, offsetBy: endOffset)
+        let removed = String(text[start..<end])
+        if count == 1 && removed == " " {
+            suppressedAutoSpaceAfterBackspace = true
+        }
         text.removeSubrange(start..<end)
         cursorOffset = startOffset
     }
@@ -431,7 +485,11 @@ struct FreeCanvasEditorView: View {
                 testSession.start(
                     preferredBuiltinSchemaId: viewModel.draft.canvas.defaultSchemaId,
                     autoPairPunctuation: viewModel.draft.canvas.autoPairPunctuation,
-                    enableEmojiCandidates: viewModel.draft.canvas.enableEmojiCandidates
+                    enableEmojiCandidates: viewModel.draft.canvas.enableEmojiCandidates,
+                    autoSpaceBetweenCJKAndASCII: viewModel.draft.canvas.autoSpaceBetweenCJKAndASCII,
+                    traditionalChineseEnabled: viewModel.draft.canvas.traditionalChineseEnabled,
+                    unicodeFontStyle: viewModel.draft.canvas.unicodeFontStyle,
+                    fuzzyPinyin: viewModel.draft.canvas.fuzzyPinyin
                 )
             } else {
                 testSession.stop()
@@ -698,6 +756,8 @@ struct FreeCanvasEditorView: View {
                         candidates: viewModel.isTestMode ? testSession.candidates : [],
                         hasMoreCandidates: viewModel.isTestMode ? testSession.hasMoreCandidates : false,
                         isChineseActive: viewModel.isTestMode ? testSession.isChineseActive : true,
+                        isTraditionalChinese: viewModel.isTestMode ? testSession.isTraditionalChinese : viewModel.draft.canvas.traditionalChineseEnabled,
+                        unicodeFontStyle: viewModel.isTestMode ? testSession.unicodeFontStyle : viewModel.draft.canvas.unicodeFontStyle,
                         assetResolver: { assetName in
                             viewModel.assetURL(for: assetName)
                         },
@@ -710,6 +770,12 @@ struct FreeCanvasEditorView: View {
                         },
                         onSelectCandidate: { index in
                             testSession.selectCandidate(at: index)
+                        },
+                        onSelectCandidateCharacter: { index, pickFirst in
+                            testSession.selectCandidateCharacter(at: index, pickFirst: pickFirst)
+                        },
+                        onDeleteCandidate: { index in
+                            testSession.deleteCandidate(at: index)
                         },
                         onRequestMoreCandidates: {
                             testSession.loadMoreCandidates()

@@ -45,6 +45,8 @@ public enum ToolbarItemKind: String, Codable, Hashable, Sendable, CaseIterable {
     case dismissKeyboard
     case nextKeyboard
     case trackpad
+    case traditionalChinese
+    case unicodeFont
 }
 
 /// Configuration for a shortcut button shown on the idle top bar.
@@ -70,7 +72,7 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
         self.action = action
     }
 
-    /// All 13 supported toolbar items (7 enabled by default, 6 disabled by default).
+    /// All 15 supported toolbar items (7 enabled by default, 8 disabled by default).
     public static let defaultItems: [ToolbarItemSpec] = [
         ToolbarItemSpec(
             kind: .switchPreset,
@@ -163,6 +165,20 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
             isEnabled: false,
             action: .toggleTrackpad
         ),
+        ToolbarItemSpec(
+            kind: .traditionalChinese,
+            title: "繁",
+            systemImage: "character.book.closed",
+            isEnabled: false,
+            action: .toggleTraditionalChinese
+        ),
+        ToolbarItemSpec(
+            kind: .unicodeFont,
+            title: "花字",
+            systemImage: "textformat.abc",
+            isEnabled: false,
+            action: .cycleUnicodeFontStyle
+        ),
     ]
 
     /// Returns a list preserving existing toolbar items and appending any missing `ToolbarItemKind`s as disabled.
@@ -212,6 +228,10 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
     public var enableEmojiCandidates: Bool
     public var defaultSchemaId: String?
     public var touchHeatmapEnabled: Bool
+    public var fuzzyPinyin: FuzzyPinyinConfig
+    public var autoSpaceBetweenCJKAndASCII: Bool
+    public var traditionalChineseEnabled: Bool
+    public var unicodeFontStyle: UnicodeFontStyle
 
     public init(
         portraitHeight: Double = 228.0,
@@ -223,7 +243,11 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
         autoPairPunctuation: Bool = true,
         enableEmojiCandidates: Bool = true,
         defaultSchemaId: String? = nil,
-        touchHeatmapEnabled: Bool = false
+        touchHeatmapEnabled: Bool = false,
+        fuzzyPinyin: FuzzyPinyinConfig = FuzzyPinyinConfig(),
+        autoSpaceBetweenCJKAndASCII: Bool = false,
+        traditionalChineseEnabled: Bool = false,
+        unicodeFontStyle: UnicodeFontStyle = .normal
     ) {
         self.portraitHeight = portraitHeight
         self.landscapeHeight = landscapeHeight
@@ -235,6 +259,10 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
         self.enableEmojiCandidates = enableEmojiCandidates
         self.defaultSchemaId = defaultSchemaId
         self.touchHeatmapEnabled = touchHeatmapEnabled
+        self.fuzzyPinyin = fuzzyPinyin
+        self.autoSpaceBetweenCJKAndASCII = autoSpaceBetweenCJKAndASCII
+        self.traditionalChineseEnabled = traditionalChineseEnabled
+        self.unicodeFontStyle = unicodeFontStyle
     }
 
     public init(from decoder: any Decoder) throws {
@@ -251,7 +279,11 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
             autoPairPunctuation: try container.decodeIfPresent(Bool.self, forKey: .autoPairPunctuation) ?? true,
             enableEmojiCandidates: try container.decodeIfPresent(Bool.self, forKey: .enableEmojiCandidates) ?? true,
             defaultSchemaId: try container.decodeIfPresent(String.self, forKey: .defaultSchemaId),
-            touchHeatmapEnabled: try container.decodeIfPresent(Bool.self, forKey: .touchHeatmapEnabled) ?? false
+            touchHeatmapEnabled: try container.decodeIfPresent(Bool.self, forKey: .touchHeatmapEnabled) ?? false,
+            fuzzyPinyin: try container.decodeIfPresent(FuzzyPinyinConfig.self, forKey: .fuzzyPinyin) ?? FuzzyPinyinConfig(),
+            autoSpaceBetweenCJKAndASCII: try container.decodeIfPresent(Bool.self, forKey: .autoSpaceBetweenCJKAndASCII) ?? false,
+            traditionalChineseEnabled: try container.decodeIfPresent(Bool.self, forKey: .traditionalChineseEnabled) ?? false,
+            unicodeFontStyle: try container.decodeIfPresent(UnicodeFontStyle.self, forKey: .unicodeFontStyle) ?? .normal
         )
         self = raw.sanitized()
     }
@@ -268,7 +300,11 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
             autoPairPunctuation: autoPairPunctuation,
             enableEmojiCandidates: enableEmojiCandidates,
             defaultSchemaId: (cleanSchema?.isEmpty == false) ? cleanSchema : nil,
-            touchHeatmapEnabled: touchHeatmapEnabled
+            touchHeatmapEnabled: touchHeatmapEnabled,
+            fuzzyPinyin: fuzzyPinyin,
+            autoSpaceBetweenCJKAndASCII: autoSpaceBetweenCJKAndASCII,
+            traditionalChineseEnabled: traditionalChineseEnabled,
+            unicodeFontStyle: unicodeFontStyle
         )
     }
 }

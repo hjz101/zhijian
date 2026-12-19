@@ -133,6 +133,60 @@ struct CanvasInspectorPanel: View {
                         }
                     }
 
+                    Toggle(
+                        isOn: Binding(
+                            get: { viewModel.draft.canvas.autoSpaceBetweenCJKAndASCII },
+                            set: { enabled in
+                                viewModel.mutateDraft { $0.canvas.autoSpaceBetweenCJKAndASCII = enabled }
+                            }
+                        )
+                    ) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("中英混输自动加空格（盘古之白）")
+                                .font(.subheadline)
+                            Text("中文与英文/数字交界处自动插入空格，密码和网址栏自动豁免")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Toggle(
+                        isOn: Binding(
+                            get: { viewModel.draft.canvas.traditionalChineseEnabled },
+                            set: { enabled in
+                                viewModel.mutateDraft { $0.canvas.traditionalChineseEnabled = enabled }
+                            }
+                        )
+                    ) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("繁体中文输出")
+                                .font(.subheadline)
+                            Text("开启后候选词与上屏中文实时转为繁体，也可在顶栏或按键一键切换")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    HStack {
+                        Text("花样 Unicode 字体")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker(
+                            "花样 Unicode 字体",
+                            selection: Binding(
+                                get: { viewModel.draft.canvas.unicodeFontStyle },
+                                set: { style in
+                                    viewModel.mutateDraft { $0.canvas.unicodeFontStyle = style }
+                                }
+                            )
+                        ) {
+                            ForEach(UnicodeFontStyle.allCases) { style in
+                                Text("\(style.displayName)（\(style.shortBadge)）").tag(style)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
+
                     Picker(
                         "预设专属输入方案",
                         selection: Binding(
@@ -152,6 +206,51 @@ struct CanvasInspectorPanel: View {
                     .pickerStyle(.menu)
                 }
                 .padding(.vertical, 4)
+            }
+
+            GroupBox("模糊音配置（拼音）") {
+                let fuzzy = viewModel.draft.canvas.fuzzyPinyin
+                let enabledCount = fuzzy.rimeAlgebraRules().count / 2
+                DisclosureGroup("已启用 \(enabledCount) / 11 项模糊音") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button("全部开启") {
+                                viewModel.mutateDraft {
+                                    $0.canvas.fuzzyPinyin = FuzzyPinyinConfig(
+                                        zZh: true, cCh: true, sSh: true,
+                                        nL: true, fH: true, rL: true,
+                                        anAng: true, enEng: true, inIng: true,
+                                        ianIang: true, uanUang: true
+                                    )
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+
+                            Button("全部关闭") {
+                                viewModel.mutateDraft { $0.canvas.fuzzyPinyin = .none }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            Spacer()
+                        }
+
+                        fuzzyToggle("z ↔ zh（平翘舌）", keyPath: \.zZh)
+                        fuzzyToggle("c ↔ ch（平翘舌）", keyPath: \.cCh)
+                        fuzzyToggle("s ↔ sh（平翘舌）", keyPath: \.sSh)
+                        fuzzyToggle("n ↔ l（鼻边音）", keyPath: \.nL)
+                        fuzzyToggle("f ↔ h", keyPath: \.fH)
+                        fuzzyToggle("r ↔ l", keyPath: \.rL)
+                        fuzzyToggle("an ↔ ang（前后鼻音）", keyPath: \.anAng)
+                        fuzzyToggle("en ↔ eng（前后鼻音）", keyPath: \.enEng)
+                        fuzzyToggle("in ↔ ing（前后鼻音）", keyPath: \.inIng)
+                        fuzzyToggle("ian ↔ iang", keyPath: \.ianIang)
+                        fuzzyToggle("uan ↔ uang", keyPath: \.uanUang)
+                    }
+                    .padding(.top, 6)
+                }
+                .font(.subheadline)
+                .padding(.vertical, 2)
             }
 
             GroupBox("顶栏快捷按钮") {
@@ -262,6 +361,19 @@ struct CanvasInspectorPanel: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private func fuzzyToggle(_ title: String, keyPath: WritableKeyPath<FuzzyPinyinConfig, Bool>) -> some View {
+        Toggle(
+            title,
+            isOn: Binding(
+                get: { viewModel.draft.canvas.fuzzyPinyin[keyPath: keyPath] },
+                set: { enabled in
+                    viewModel.mutateDraft { $0.canvas.fuzzyPinyin[keyPath: keyPath] = enabled }
+                }
+            )
+        )
+        .font(.caption)
     }
 
     private func sliderRow(

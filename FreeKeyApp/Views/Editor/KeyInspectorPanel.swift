@@ -637,6 +637,8 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
     case openEmojiPanel = "表情面板"
     case cycleInputSchema = "切换输入方案"
     case toggleTrackpad = "触控板模式"
+    case toggleTraditionalChinese = "简/繁切换"
+    case cycleUnicodeFontStyle = "花样字体"
     case macro = "多步宏"
 
     var id: String { rawValue }
@@ -662,6 +664,8 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
         case .openEmojiPanel: self = .openEmojiPanel
         case .cycleInputSchema: self = .cycleInputSchema
         case .toggleTrackpad: self = .toggleTrackpad
+        case .toggleTraditionalChinese: self = .toggleTraditionalChinese
+        case .cycleUnicodeFontStyle: self = .cycleUnicodeFontStyle
         case .macro: self = .macro
         }
     }
@@ -687,6 +691,8 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
         case .openEmojiPanel: return .openEmojiPanel
         case .cycleInputSchema: return .cycleInputSchema
         case .toggleTrackpad: return .toggleTrackpad
+        case .toggleTraditionalChinese: return .toggleTraditionalChinese
+        case .cycleUnicodeFontStyle: return .cycleUnicodeFontStyle
         case .macro: return .macro([.insertText("（）"), .moveCursor(-1)])
         }
     }
@@ -776,7 +782,8 @@ private struct KeyActionEditor: View {
             case .backspace, .space, .enter, .shift, .toggleLanguage,
                  .switchPreset, .nextKeyboard, .dismissKeyboard, .pasteClipboard,
                  .toggleOneHanded, .openSnippets, .openClipboardHistory,
-                 .openEmojiPanel, .cycleInputSchema, .toggleTrackpad:
+                 .openEmojiPanel, .cycleInputSchema, .toggleTrackpad,
+                 .toggleTraditionalChinese, .cycleUnicodeFontStyle:
                 EmptyView()
             }
         }

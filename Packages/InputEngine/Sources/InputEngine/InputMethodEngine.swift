@@ -1,4 +1,5 @@
 import Foundation
+import KeyboardCore
 
 /// Keyboard input event understood by an `InputMethodEngine`.
 public enum EngineKeyInput: Equatable, Sendable {
@@ -45,21 +46,33 @@ public struct EngineOutput: Equatable, Sendable {
 /// Pluggable input method engine interface (Pinyin v1; T9/Shuangpin/Wubi future).
 public protocol InputMethodEngine: AnyObject {
     var modeId: String { get }
+    var activeSchemaId: String { get }
     var isChineseActive: Bool { get set }
     func prepareIfNeeded() async throws
     func processKey(_ key: EngineKeyInput) -> EngineOutput
     func selectCandidate(at index: Int) -> EngineOutput
+    func deleteCandidate(at index: Int) -> EngineOutput
     func fetchCandidates(page: Int, pageSize: Int) -> [CandidateItem]
     func fetchCandidatesPage(page: Int, pageSize: Int) -> (items: [CandidateItem], hasMore: Bool)
     func clearComposition()
     func releaseTransientMemory()
     func selectSchema(_ schemaId: String) -> Bool
+    func applyFuzzyPinyin(_ config: FuzzyPinyinConfig)
 }
 
 public extension InputMethodEngine {
+    var activeSchemaId: String { "freekey_pinyin" }
+
     func selectSchema(_ schemaId: String) -> Bool {
         false
     }
+
+    func deleteCandidate(at index: Int) -> EngineOutput {
+        EngineOutput()
+    }
+
+    func applyFuzzyPinyin(_ config: FuzzyPinyinConfig) {}
+
     func fetchCandidatesPage(page: Int, pageSize: Int) -> (items: [CandidateItem], hasMore: Bool) {
         let items = fetchCandidates(page: page, pageSize: pageSize)
         guard page >= 0, pageSize > 0, items.count == pageSize else {

@@ -1,4 +1,5 @@
 import Foundation
+import KeyboardCore
 import Rime
 
 /// Configuration for `RimeInputEngine`.
@@ -376,12 +377,17 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
     private var ownsRuntimeRef = false
     private var runtimeGeneration: UInt64 = 0
     private var _activeUserDataDir: URL?
+    private var _activeSchemaId: String
     private var _isChineseActive = true
     private var cachedCandidates: [CandidateItem] = []
 
     /// Actual writable `user_data_dir` mounted by this engine after preparation.
     public var activeUserDataDir: URL? {
         runtime.performSync { _activeUserDataDir }
+    }
+
+    public var activeSchemaId: String {
+        runtime.performSync { _activeSchemaId }
     }
 
     public var isChineseActive: Bool {
@@ -398,6 +404,7 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
 
     public init(configuration: RimeEngineConfiguration) {
         self.configuration = configuration
+        self._activeSchemaId = configuration.schemaId
     }
 
     deinit {
@@ -450,6 +457,16 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
         }
     }
 
+    public func deleteCandidate(at index: Int) -> EngineOutput {
+        runtime.performSync {
+            guard let api, sessionId != 0, runtimeGeneration == runtime.generation, index >= 0 else {
+                return EngineOutput()
+            }
+            _ = api.pointee.delete_candidate(sessionId, index)
+            return buildOutputLocked(api: api, sessionId: sessionId)
+        }
+    }
+
     public func fetchCandidates(page: Int, pageSize: Int) -> [CandidateItem] {
         fetchCandidatesPage(page: page, pageSize: pageSize).items
     }
@@ -495,10 +512,27 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
             cachedCandidates.removeAll(keepingCapacity: false)
             let ok = api.pointee.select_schema(sessionId, schemaId)
             if ok {
+                _activeSchemaId = schemaId
                 api.pointee.set_option(sessionId, "ascii_mode", !_isChineseActive)
                 api.pointee.set_option(sessionId, "ascii_punct", false)
             }
             return ok
+        }
+    }
+
+    public func applyFuzzyPinyin(_ config: FuzzyPinyinConfig) {
+        runtime.performSync {
+            guard _activeSchemaId == "freekey_pinyin", let userDir = _activeUserDataDir else { return }
+            let patchURL = userDir.appendingPathComponent("freekey_pinyin.custom.yaml")
+            let fm = FileManager.default
+            if config.hasAnyEnabled {
+                let yaml = config.customPatchYAML()
+                if let data = yaml.data(using: .utf8) {
+                    try? data.write(to: patchURL, options: .atomic)
+                }
+            } else if fm.fileExists(atPath: patchURL.path) {
+                try? fm.removeItem(at: patchURL)
+            }
         }
     }
 
@@ -564,6 +598,7 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
 
         self.api = acquiredApi
         self.sessionId = sid
+        self._activeSchemaId = configuration.schemaId
         self._activeUserDataDir = mountedDir
     }
 
