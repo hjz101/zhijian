@@ -313,4 +313,75 @@ final class ExtensionIntegrationTests: XCTestCase {
             )
         }
     }
+
+    func testBundledExtensionIncludesFourSharedTableSchemasAndTypesNihao() async throws {
+        let plugInsURL = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
+        let rimeDataURL = plugInsURL
+            .appendingPathComponent("FreeKeyExtension.appex", isDirectory: true)
+            .appendingPathComponent("RimeData", isDirectory: true)
+        let fm = FileManager.default
+
+        for file in [
+            "freekey_pinyin.prism.bin",
+            "freekey_xiaohe.prism.bin",
+            "freekey_ziranma.prism.bin",
+            "freekey_t9.prism.bin",
+        ] {
+            XCTAssertTrue(
+                fm.fileExists(atPath: rimeDataURL.appendingPathComponent(file).path),
+                "Missing compiled schema artifact: \(file)"
+            )
+        }
+
+        let engine = RimeInputEngine(
+            configuration: RimeEngineConfiguration(
+                sharedDataDir: rimeDataURL,
+                userDataDir: fm.temporaryDirectory.appendingPathComponent("freekey-sim-v12-\(UUID().uuidString)"),
+                schemaId: BuiltinRimeSchema.pinyin.rawValue,
+                isEphemeral: true
+            )
+        )
+        try await engine.prepareIfNeeded()
+
+        XCTAssertTrue(engine.selectSchema(BuiltinRimeSchema.xiaohe.rawValue))
+        for ch in "nihc" { _ = engine.processKey(.ascii(ch)) }
+        XCTAssertEqual(engine.fetchCandidates(page: 0, pageSize: 5).first?.text, "你好")
+
+        XCTAssertTrue(engine.selectSchema(BuiltinRimeSchema.t9.rawValue))
+        for ch in "64426" { _ = engine.processKey(.ascii(ch)) }
+        XCTAssertTrue(engine.fetchCandidates(page: 0, pageSize: 9).map(\.text).contains("你好"))
+        engine.clearComposition()
+    }
+
+    @MainActor
+    func testEmojiOverlayDisablesScrollEdgeEffectsSitsBelowTopBarAndT9LaysOut() {
+        let t9Preset = StarterTemplates.t9NineKey()
+        let keyboardView = FreeCanvasKeyboardView(
+            preset: t9Preset,
+            activeLayer: .main,
+            renderMode: .interactive
+        )
+        keyboardView.frame = CGRect(x: 0, y: 0, width: 393, height: CGFloat(t9Preset.canvas.topBarHeight + t9Preset.canvas.portraitHeight))
+        keyboardView.layoutIfNeeded()
+        XCTAssertGreaterThan(keyboardView.keyAreaFrame.height, 0)
+
+        keyboardView.presentSnippetOverlay()
+        XCTAssertFalse(keyboardView.snippetOverlay.isHidden)
+
+        keyboardView.presentEmojiOverlay()
+        keyboardView.layoutIfNeeded()
+        XCTAssertFalse(keyboardView.emojiOverlay.isHidden)
+        XCTAssertTrue(keyboardView.snippetOverlay.isHidden)
+        XCTAssertTrue(keyboardView.clipboardOverlay.isHidden)
+        XCTAssertTrue(keyboardView.presetSwitcherOverlay.isHidden)
+        XCTAssertEqual(
+            keyboardView.emojiOverlay.frame.minY,
+            keyboardView.topBarView.frame.maxY,
+            accuracy: 0.5
+        )
+        XCTAssertTrue(keyboardView.emojiOverlay.scrollView.topEdgeEffect.isHidden)
+        XCTAssertTrue(keyboardView.emojiOverlay.scrollView.bottomEdgeEffect.isHidden)
+        XCTAssertTrue(keyboardView.emojiOverlay.scrollView.leftEdgeEffect.isHidden)
+        XCTAssertTrue(keyboardView.emojiOverlay.scrollView.rightEdgeEffect.isHidden)
+    }
 }

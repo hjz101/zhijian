@@ -98,7 +98,7 @@ final class V11AppStoresTests: XCTestCase {
 
         let merged = ToolbarItemSpec.mergedWithAllKinds(legacy)
         XCTAssertEqual(merged.count, ToolbarItemKind.allCases.count)
-        XCTAssertEqual(merged.count, 10)
+        XCTAssertEqual(merged.count, 12)
         XCTAssertEqual(merged.first { $0.kind == .switchPreset }?.isEnabled, false)
         XCTAssertEqual(merged.first { $0.kind == .pasteClipboard }?.isEnabled, false)
         XCTAssertEqual(merged.first { $0.kind == .toggleLanguage }?.isEnabled, true)

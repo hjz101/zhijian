@@ -428,6 +428,8 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
     case toggleOneHanded = "单手模式"
     case openSnippets = "常用语"
     case openClipboardHistory = "剪贴板历史"
+    case openEmojiPanel = "表情面板"
+    case cycleInputSchema = "切换输入方案"
 
     var id: String { rawValue }
 
@@ -449,6 +451,8 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
         case .toggleOneHanded: self = .toggleOneHanded
         case .openSnippets: self = .openSnippets
         case .openClipboardHistory: self = .openClipboardHistory
+        case .openEmojiPanel: self = .openEmojiPanel
+        case .cycleInputSchema: self = .cycleInputSchema
         }
     }
 
@@ -470,6 +474,8 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
         case .toggleOneHanded: return .toggleOneHanded
         case .openSnippets: return .openSnippets
         case .openClipboardHistory: return .openClipboardHistory
+        case .openEmojiPanel: return .openEmojiPanel
+        case .cycleInputSchema: return .cycleInputSchema
         }
     }
 }
@@ -549,7 +555,8 @@ private struct KeyActionEditor: View {
 
             case .backspace, .space, .enter, .shift, .toggleLanguage,
                  .switchPreset, .nextKeyboard, .dismissKeyboard, .pasteClipboard,
-                 .toggleOneHanded, .openSnippets, .openClipboardHistory:
+                 .toggleOneHanded, .openSnippets, .openClipboardHistory,
+                 .openEmojiPanel, .cycleInputSchema:
                 EmptyView()
             }
         }

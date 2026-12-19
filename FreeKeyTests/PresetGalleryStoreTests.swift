@@ -11,7 +11,7 @@ final class PresetGalleryStoreTests: XCTestCase {
 
         let gallery = PresetGalleryStore(libraryStore: libraryStore)
 
-        XCTAssertEqual(gallery.presets.count, 4)
+        XCTAssertEqual(gallery.presets.count, StarterTemplates.all.count)
         XCTAssertEqual(Set(gallery.presets.map(\.id)), Set(StarterTemplates.all.map(\.id)))
         XCTAssertEqual(gallery.appliedPresetId, StarterTemplates.standard26Key().id)
 
@@ -21,7 +21,7 @@ final class PresetGalleryStoreTests: XCTestCase {
 
         // Subsequent launch with populated index must not duplicate or re-seed.
         let reloadedGallery = PresetGalleryStore(libraryStore: libraryStore)
-        XCTAssertEqual(reloadedGallery.presets.count, 4)
+        XCTAssertEqual(reloadedGallery.presets.count, StarterTemplates.all.count)
         XCTAssertEqual(reloadedGallery.appliedPresetId, StarterTemplates.standard26Key().id)
     }
 
@@ -35,7 +35,7 @@ final class PresetGalleryStoreTests: XCTestCase {
 
         let duplicated = try XCTUnwrap(gallery.duplicate(id: standardId))
         XCTAssertNotEqual(duplicated.id, standardId)
-        XCTAssertEqual(gallery.presets.count, 5)
+        XCTAssertEqual(gallery.presets.count, StarterTemplates.all.count + 1)
         XCTAssertEqual(gallery.appliedPresetId, standardId)
         XCTAssertEqual(libraryStore.loadIndex()?.applySequence, initialIndex.applySequence)
 
@@ -83,7 +83,7 @@ final class PresetGalleryStoreTests: XCTestCase {
         XCTAssertEqual(gallery.appliedPresetId, activeId)
         XCTAssertEqual(libraryStore.loadIndex()?.appliedPresetId, activeId)
         XCTAssertEqual(libraryStore.loadIndex()?.applySequence, sequenceBefore)
-        XCTAssertEqual(gallery.presets.count, 5)
+        XCTAssertEqual(gallery.presets.count, StarterTemplates.all.count + 1)
         XCTAssertEqual(libraryStore.loadPreset(id: activeId)?.name, StarterTemplates.standard26Key().name)
 
         let importedAssetURL = gallery.assetURL(presetId: imported.id, assetName: "bg_light.jpg")
@@ -137,7 +137,7 @@ final class PresetGalleryStoreTests: XCTestCase {
         let gallery = PresetGalleryStore(libraryStore: libraryStore)
 
         var created = gallery.createFromTemplate(StarterTemplates.oneHandedRight())
-        XCTAssertEqual(gallery.presets.count, 5)
+        XCTAssertEqual(gallery.presets.count, StarterTemplates.all.count + 1)
         XCTAssertNotEqual(created.id, StarterTemplates.oneHandedRight().id)
 
         gallery.rename(id: created.id, to: "右手自定义")

@@ -159,7 +159,7 @@ final class LiveTestSession {
             onSwitchLayer(layer)
         case .dismissKeyboard:
             onDismiss()
-        case .nextKeyboard, .switchPreset, .toggleOneHanded, .openSnippets, .openClipboardHistory:
+        case .nextKeyboard, .switchPreset, .toggleOneHanded, .openSnippets, .openClipboardHistory, .openEmojiPanel, .cycleInputSchema:
             break
         case .shift:
             handleShiftTap()
