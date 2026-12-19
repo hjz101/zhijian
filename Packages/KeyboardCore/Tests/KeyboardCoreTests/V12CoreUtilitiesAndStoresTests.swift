@@ -179,5 +179,5 @@ import Testing
     #expect(decoded.canvas.autoPairPunctuation == true)
     #expect(decoded.canvas.enableEmojiCandidates == true)
     #expect(decoded.canvas.defaultSchemaId == nil)
-    #expect(ToolbarItemSpec.mergedWithAllKinds(decoded.canvas.toolbarItems).count == 12)
+    #expect(ToolbarItemSpec.mergedWithAllKinds(decoded.canvas.toolbarItems).count == ToolbarItemKind.allCases.count)
 }
