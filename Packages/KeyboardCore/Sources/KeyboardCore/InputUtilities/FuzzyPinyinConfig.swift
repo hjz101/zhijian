@@ -2,6 +2,8 @@ import Foundation
 
 /// User-configurable Fuzzy Pinyin (模糊音) pair toggles for full-pinyin input.
 public struct FuzzyPinyinConfig: Codable, Hashable, Sendable {
+    public static let none = FuzzyPinyinConfig()
+
     public var zZh: Bool
     public var cCh: Bool
     public var sSh: Bool

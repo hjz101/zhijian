@@ -841,7 +841,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func handleCycleUnicodeFontStyle() {
-        let next = effectiveUnicodeFontStyle.nextStyle
+        let next = effectiveUnicodeFontStyle.nextCycled
         sessionUnicodeFontStyle = next
         inputCoordinator?.unicodeFontStyle = next
         keyboardView?.unicodeFontStyle = next
@@ -880,10 +880,12 @@ final class KeyboardViewController: UIInputViewController {
         guard !text.isEmpty else { return }
         let outputText: String
         if currentPreset.canvas.autoSpaceBetweenCJKAndASCII && !isCurrentKeyboardTypeAscii {
-            let before = textDocumentProxy.documentContextBeforeInput ?? ""
+            let before = textDocumentProxy.documentContextBeforeInput
             outputText = AutoSpacingFormatter.formatInsertion(
-                text,
-                precedingText: before,
+                beforeContext: before,
+                inserting: text,
+                enabled: true,
+                isAsciiContext: false,
                 suppressedAfterBackspace: suppressedAutoSpaceAfterBackspace
             )
         } else {
@@ -1003,6 +1005,7 @@ final class KeyboardViewController: UIInputViewController {
             UserDefaults.standard.set(data, forKey: Self.extensionFloatingStateKey)
         }
         keyboardView?.floatingState = clean
+        updateHeightConstraint()
     }
 
     private func handleMoveToSentenceStart() {
@@ -1277,7 +1280,8 @@ final class KeyboardViewController: UIInputViewController {
         let isLandscape = traitCollection.verticalSizeClass == .compact
             || (view.bounds.width > 0 && view.bounds.width > view.bounds.height && traitCollection.userInterfaceIdiom == .phone)
         let canvasHeight = isLandscape ? currentPreset.canvas.landscapeHeight : currentPreset.canvas.portraitHeight
-        return CGFloat(currentPreset.canvas.topBarHeight + canvasHeight)
+        let dragBarExtra: CGFloat = floatingState.isEnabled ? FloatingLayoutCalculator.dragBarHeightPt : 0
+        return CGFloat(currentPreset.canvas.topBarHeight + canvasHeight) + dragBarExtra
     }
 
     private func updateHeightConstraint() {

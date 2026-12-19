@@ -214,7 +214,7 @@ final class LiveTestSession {
             isTraditionalChinese.toggle()
             coordinator?.traditionalChineseEnabled = isTraditionalChinese
         case .cycleUnicodeFontStyle:
-            unicodeFontStyle = unicodeFontStyle.nextStyle
+            unicodeFontStyle = unicodeFontStyle.nextCycled
             coordinator?.unicodeFontStyle = unicodeFontStyle
         case .shift:
             handleShiftTap()
@@ -400,8 +400,10 @@ final class LiveTestSession {
         let formatted: String
         if allowAutoSpace && autoSpaceBetweenCJKAndASCII {
             formatted = AutoSpacingFormatter.formatInsertion(
-                value,
-                precedingText: preceding,
+                beforeContext: preceding,
+                inserting: value,
+                enabled: true,
+                isAsciiContext: false,
                 suppressedAfterBackspace: suppressedAutoSpaceAfterBackspace
             )
         } else {

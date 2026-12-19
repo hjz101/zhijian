@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import InputEngine
 import KeyboardCore
@@ -20,8 +21,10 @@ struct V16AppAndExtensionTests {
         #expect(ids.contains(StarterTemplates.stroke5Key().id))
 
         for template in templates {
-            let result = PresetValidator.validate(template)
-            #expect(result.errors.isEmpty, "Template \(template.name) had validation errors: \(result.errors)")
+            #expect(template.sanitized() == template, "Template \(template.name) must already be sanitized")
+            #expect((template.layers[.main]?.keys.isEmpty == false), "Template \(template.name) missing main layer")
+            #expect((template.layers[.symbols]?.keys.isEmpty == false), "Template \(template.name) missing symbols layer")
+            #expect((template.layers[.numbers]?.keys.isEmpty == false), "Template \(template.name) missing numbers layer")
         }
     }
 
@@ -42,43 +45,38 @@ struct V16AppAndExtensionTests {
     @Test("KeyNeighborMap returns directional adjacent letter when tap is offset toward right neighbor")
     func testKeyNeighborMapDirectionalFallback() {
         let keys = StarterTemplates.standard26Key().layers[.main]?.keys ?? []
-        guard let keyA = keys.first(where: { $0.primaryAction == .character("a") }) else {
-            Issue.record("Missing key 'a' in standard 26-key template")
-            return
-        }
-        let neighbors = KeyNeighborMap.directionalNeighbors(
-            for: keyA,
-            in: keys,
-            normalizedOffsetX: 0.45,
-            normalizedOffsetY: 0.0
+        let map = KeyNeighborMap(keys: keys)
+        let neighbors = map.directionalNeighbors(
+            for: "a",
+            offsetRatioX: 0.45,
+            offsetRatioY: 0.0
         )
         #expect(neighbors.first == "s")
     }
 
     @Test("TextEditNavigator computes sentence start, sentence end, and clear current line cleanly")
     func testTextEditNavigatorBoundaries() {
-        #expect(TextEditNavigator.offsetToSentenceStart(beforeCursor: "第一句。第二句") == -3)
-        #expect(TextEditNavigator.offsetToSentenceEnd(afterCursor: "继续输入。后面") == 5)
-        #expect(TextEditNavigator.clearCurrentLineDeleteCount(beforeCursor: "上一行\n当前行内容") == 5)
+        #expect(TextEditNavigator.offsetToLineOrSentenceStart(before: "第一句。第二句") == -3)
+        #expect(TextEditNavigator.offsetToLineOrSentenceEnd(after: "继续输入。后面") == 5)
+        #expect(TextEditNavigator.deleteCurrentLineCount(before: "上一行\n当前行内容") == 5)
     }
 
     @Test("FloatingLayoutCalculator clamps floating container within host bounds on width change")
     func testFloatingLayoutClampingAcrossOrientations() {
         let state = FloatingKeyboardState(
             isEnabled: true,
-            widthRatio: 0.72,
-            originXRatio: 1.0,
-            originYOffset: -80
+            widthFraction: 0.72,
+            normalizedOriginX: 1.0
         )
-        let portrait = FloatingLayoutCalculator.calculate(
-            hostSize: CGSize(width: 393, height: 320),
-            state: state,
+        let portrait = FloatingLayoutCalculator.layout(
+            bounds: CGRect(x: 0, y: 0, width: 393, height: 320),
             topBarHeight: 42,
-            keyAreaHeight: 240
+            state: state
         )
-        #expect(portrait.containerFrame.minX >= 0)
-        #expect(portrait.containerFrame.maxX <= 393.01)
-        #expect(portrait.containerFrame.width >= 393 * FloatingLayoutCalculator.minWidthRatio - 1)
+        #expect(portrait.isFloatingActive == true)
+        #expect(portrait.containerFrame.minX >= FloatingLayoutCalculator.edgePaddingPt - 0.1)
+        #expect(portrait.containerFrame.maxX <= 393.0 - FloatingLayoutCalculator.edgePaddingPt + 0.1)
+        #expect(portrait.containerFrame.width >= 393 * FloatingKeyboardState.minWidthFraction - 1)
     }
 
     @Test("CustomPhrasesViewModel imports Chinese contact names, skips phone/email, deduplicates, and clears cleanly")

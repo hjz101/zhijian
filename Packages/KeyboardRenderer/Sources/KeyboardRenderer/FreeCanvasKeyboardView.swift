@@ -179,6 +179,9 @@ public final class FreeCanvasKeyboardView: UIView {
             guard isDarkAppearance != oldValue else { return }
             syncTopBarAndOverlay()
             syncBackground(force: true)
+            if !floatingDragBarView.isHidden {
+                layoutFloatingDragBarContents()
+            }
             updateKeyLayers()
         }
     }
@@ -341,6 +344,7 @@ public final class FreeCanvasKeyboardView: UIView {
     public private(set) var effectiveOneHandedMode: OneHandedMode = .off
     public private(set) var isFloatingActive: Bool = false
 
+    private let backgroundSolidLayer = CALayer()
     private let backgroundGradientLayer = CAGradientLayer()
     private let backgroundImageView = UIImageView()
     private let backgroundDimView = UIView()
@@ -609,10 +613,18 @@ public final class FreeCanvasKeyboardView: UIView {
             width: containerFrame.width,
             height: max(0, containerFrame.maxY - overlayY)
         )
+        let cornerRadius: CGFloat = floatingLayout.isFloatingActive ? 12 : 0
+        backgroundSolidLayer.frame = containerFrame
+        backgroundSolidLayer.cornerRadius = cornerRadius
         backgroundGradientLayer.frame = containerFrame
+        backgroundGradientLayer.cornerRadius = cornerRadius
         backgroundImageView.frame = containerFrame
+        backgroundImageView.layer.cornerRadius = cornerRadius
         backgroundDimView.frame = containerFrame
+        backgroundDimView.layer.cornerRadius = cornerRadius
         backdropBlurView.frame = containerFrame
+        backdropBlurView.layer.cornerRadius = cornerRadius
+        backdropBlurView.clipsToBounds = floatingLayout.isFloatingActive
         canvasContainerView.frame = keyAreaFrame
         presetSwitcherOverlay.frame = overlayFrame
         snippetOverlay.frame = overlayFrame
@@ -745,6 +757,7 @@ public final class FreeCanvasKeyboardView: UIView {
         isMultipleTouchEnabled = true
         clipsToBounds = true
 
+        layer.addSublayer(backgroundSolidLayer)
         layer.addSublayer(backgroundGradientLayer)
 
         backgroundImageView.contentMode = .scaleAspectFill
@@ -999,14 +1012,18 @@ public final class FreeCanvasKeyboardView: UIView {
             backdropBlurView.isHidden = true
         }
 
+        backgroundColor = .clear
+
         switch palette.background {
         case let .solid(hex):
             let key = "solid|\(hex)|\(palette.backdropGlassEnabled)"
             guard force || key != lastBackgroundKey else { return }
             lastBackgroundKey = key
-            backgroundColor = palette.backdropGlassEnabled
+            let fillColor = palette.backdropGlassEnabled
                 ? UIColor(freeKeyHex: hex).withAlphaComponent(0.35)
                 : UIColor(freeKeyHex: hex)
+            backgroundSolidLayer.isHidden = false
+            backgroundSolidLayer.backgroundColor = fillColor.cgColor
             backgroundGradientLayer.isHidden = true
             backgroundImageView.isHidden = true
             backgroundImageView.image = nil
@@ -1016,7 +1033,7 @@ public final class FreeCanvasKeyboardView: UIView {
             let key = "grad|\(startHex)|\(endHex)|\(angle)|\(palette.backdropGlassEnabled)"
             guard force || key != lastBackgroundKey else { return }
             lastBackgroundKey = key
-            backgroundColor = .clear
+            backgroundSolidLayer.isHidden = true
             backgroundGradientLayer.isHidden = false
             backgroundGradientLayer.colors = [
                 UIColor(freeKeyHex: startHex).cgColor,
@@ -1037,6 +1054,8 @@ public final class FreeCanvasKeyboardView: UIView {
             guard force || key != lastBackgroundKey else { return }
             lastBackgroundKey = key
 
+            backgroundSolidLayer.isHidden = false
+            backgroundSolidLayer.backgroundColor = UIColor(freeKeyHex: palette.candidateBarStyle.backgroundColor).cgColor
             backgroundGradientLayer.isHidden = true
             backgroundImageView.contentMode = (contentMode == .fit) ? .scaleAspectFit : .scaleAspectFill
             if let url = assetResolver(assetName),
@@ -1050,12 +1069,10 @@ public final class FreeCanvasKeyboardView: UIView {
                 backgroundImageView.isHidden = false
                 backgroundDimView.isHidden = dimOpacity <= 0.001
                 backgroundDimView.backgroundColor = UIColor.black.withAlphaComponent(CGFloat(dimOpacity))
-                backgroundColor = UIColor(freeKeyHex: palette.candidateBarStyle.backgroundColor)
             } else {
                 backgroundImageView.image = nil
                 backgroundImageView.isHidden = true
                 backgroundDimView.isHidden = true
-                backgroundColor = UIColor(freeKeyHex: palette.candidateBarStyle.backgroundColor)
             }
         }
     }

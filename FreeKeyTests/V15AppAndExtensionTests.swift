@@ -44,7 +44,7 @@ struct V15AppAndExtensionTests {
         #expect(session.unicodeFontStyle == .mathBold)
 
         session.handleKeyAction(.insertText("Hi"), onSwitchLayer: { _ in }, onDismiss: {})
-        #expect(session.text == UnicodeStyleTransformer.transform("Hi", style: .mathBold))
+        #expect(session.text == UnicodeStyleTransformer.transform("Hi", style: .mathBold, isAsciiContext: false))
     }
 
     @Test("CanvasConfig v1.5 fields preserve backward compatibility and persist through PresetShareCodec")
