@@ -172,4 +172,121 @@ final class ExtensionIntegrationTests: XCTestCase {
         keyboardView.layoutIfNeeded()
         XCTAssertEqual(scrollView.contentOffset.x, 0, accuracy: 0.5)
     }
+
+    func testBundledMITDictRanksDianhuaForDH() async throws {
+        let plugInsURL = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
+        let rimeDataURL = plugInsURL
+            .appendingPathComponent("FreeKeyExtension.appex", isDirectory: true)
+            .appendingPathComponent("RimeData", isDirectory: true)
+        let fm = FileManager.default
+        let config = RimeEngineConfiguration(
+            sharedDataDir: rimeDataURL,
+            userDataDir: fm.temporaryDirectory.appendingPathComponent("freekey-sim-dh-\(UUID().uuidString)"),
+            schemaId: "freekey_pinyin",
+            isEphemeral: true
+        )
+        let engine = RimeInputEngine(configuration: config)
+        try await engine.prepareIfNeeded()
+
+        for ch in "dh" {
+            _ = engine.processKey(.ascii(ch))
+        }
+        let page0 = engine.fetchCandidates(page: 0, pageSize: 9).map(\.text)
+        XCTAssertTrue(
+            page0.contains("电话") || page0.contains("对话"),
+            "Expected '电话' or '对话' on page 0 for 'dh', got: \(page0)"
+        )
+        engine.clearComposition()
+    }
+
+    @MainActor
+    func testInteractiveRedundantGlobeSubstitutionAndOneHandedLayout() {
+        let preset = StarterTemplates.standard26Key()
+        let keyboardView = FreeCanvasKeyboardView(
+            preset: preset,
+            activeLayer: .main,
+            needsInputModeSwitchKey: false,
+            renderMode: .interactive
+        )
+        keyboardView.frame = CGRect(x: 0, y: 0, width: 393, height: 284)
+        keyboardView.layoutIfNeeded()
+
+        // Verify redundant globe was replaced on main layer (no visible 🌐 text layer in interactive mode).
+        let canvasSublayers = keyboardView.subviews
+            .compactMap(\.layer.sublayers)
+            .flatMap { $0 }
+            .flatMap { $0.sublayers ?? [] }
+            .compactMap { $0 as? CATextLayer }
+            .compactMap { $0.string as? String }
+        XCTAssertFalse(canvasSublayers.contains("🌐"), "Expected redundant 🌐 to be substituted when needsInputModeSwitchKey == false")
+        XCTAssertTrue(canvasSublayers.contains("，"), "Expected Chinese comma replacement for redundant 🌐 on main layer")
+
+        // Verify portrait one-handed .right shrinks key area to floor(393 * 0.82) hugging right edge.
+        keyboardView.oneHandedMode = .right
+        keyboardView.layoutIfNeeded()
+        let expectedWidth = floor(393.0 * 0.82)
+        XCTAssertEqual(keyboardView.effectiveOneHandedMode, .right)
+        XCTAssertEqual(keyboardView.keyAreaFrame.width, expectedWidth, accuracy: 0.5)
+        XCTAssertEqual(keyboardView.keyAreaFrame.minX, 393.0 - expectedWidth, accuracy: 0.5)
+        XCTAssertFalse(keyboardView.oneHandedSideRail.isHidden)
+    }
+
+    @MainActor
+    func testSnippetAndClipboardOverlaysDisableScrollEdgeEffects() {
+        let preset = StarterTemplates.standard26Key()
+        let keyboardView = FreeCanvasKeyboardView(
+            preset: preset,
+            activeLayer: .main,
+            renderMode: .interactive
+        )
+        keyboardView.snippets = SnippetStore.starterItems
+        keyboardView.clipboardEntries = [ClipboardEntry(text: "测试剪贴板内容")]
+        keyboardView.frame = CGRect(x: 0, y: 0, width: 393, height: 284)
+        keyboardView.layoutIfNeeded()
+
+        keyboardView.presentSnippetOverlay()
+        keyboardView.layoutIfNeeded()
+        XCTAssertFalse(keyboardView.snippetOverlay.isHidden)
+        XCTAssertTrue(keyboardView.clipboardOverlay.isHidden)
+        XCTAssertTrue(keyboardView.presetSwitcherOverlay.isHidden)
+        XCTAssertTrue(keyboardView.snippetOverlay.scrollView.topEdgeEffect.isHidden)
+        XCTAssertTrue(keyboardView.snippetOverlay.scrollView.bottomEdgeEffect.isHidden)
+        XCTAssertTrue(keyboardView.snippetOverlay.scrollView.leftEdgeEffect.isHidden)
+        XCTAssertTrue(keyboardView.snippetOverlay.scrollView.rightEdgeEffect.isHidden)
+
+        keyboardView.presentClipboardOverlay()
+        keyboardView.layoutIfNeeded()
+        XCTAssertFalse(keyboardView.clipboardOverlay.isHidden)
+        XCTAssertTrue(keyboardView.snippetOverlay.isHidden)
+        XCTAssertTrue(keyboardView.presetSwitcherOverlay.isHidden)
+        XCTAssertTrue(keyboardView.clipboardOverlay.scrollView.topEdgeEffect.isHidden)
+        XCTAssertTrue(keyboardView.clipboardOverlay.scrollView.bottomEdgeEffect.isHidden)
+        XCTAssertTrue(keyboardView.clipboardOverlay.scrollView.leftEdgeEffect.isHidden)
+        XCTAssertTrue(keyboardView.clipboardOverlay.scrollView.rightEdgeEffect.isHidden)
+    }
+
+    func testPrivacyManifestsDeclareSystemBootTimeReason35F9() throws {
+        let appManifestURL = Bundle.main.bundleURL.appendingPathComponent("PrivacyInfo.xcprivacy")
+        let plugInsURL = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
+        let extManifestURL = plugInsURL
+            .appendingPathComponent("FreeKeyExtension.appex", isDirectory: true)
+            .appendingPathComponent("PrivacyInfo.xcprivacy")
+
+        for (label, url) in [("FreeKeyApp", appManifestURL), ("FreeKeyExtension", extManifestURL)] {
+            let data = try Data(contentsOf: url)
+            let plist = try XCTUnwrap(
+                PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                "Invalid plist at \(url.path)"
+            )
+            let apiTypes = try XCTUnwrap(plist["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
+            let bootEntry = apiTypes.first {
+                ($0["NSPrivacyAccessedAPIType"] as? String) == "NSPrivacyAccessedAPICategorySystemBootTime"
+            }
+            let reasons = bootEntry?["NSPrivacyAccessedAPITypeReasons"] as? [String] ?? []
+            XCTAssertTrue(
+                reasons.contains("35F9.1"),
+                "Expected \(label) PrivacyInfo.xcprivacy to declare NSPrivacyAccessedAPICategorySystemBootTime reason 35F9.1"
+            )
+        }
+    }
 }

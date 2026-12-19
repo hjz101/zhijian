@@ -18,11 +18,17 @@ final class KeyboardViewController: UIInputViewController {
     private static let appGroupIdentifier = "group.com.freekey.app"
     private static let extensionSelectedPresetIDKey = "extensionSelectedPresetId"
     private static let lastSeenApplySequenceKey = "lastSeenApplySequence"
+    private static let extensionOneHandedModeKey = "extensionOneHandedMode"
     private static let noFullAccessClipboardBanner = "请在系统设置中开启完全访问以使用剪贴板"
+    private static let externalRimeFallbackBanner = "外部词库加载失败，已回退内置词库"
 
     private var presetStore: PresetLibraryStore?
+    private var snippetStore: SnippetStore?
+    private var rimePackStore: RimePackStore?
+    private var clipboardStore: ClipboardHistoryStore?
     private var currentPreset: KeyboardPreset = StarterTemplates.standard26Key()
     private var availablePresets: [PresetSummary] = []
+    private var oneHandedMode: OneHandedMode = .off
 
     private var keyboardView: FreeCanvasKeyboardView?
     private var heightConstraint: NSLayoutConstraint?
@@ -31,6 +37,9 @@ final class KeyboardViewController: UIInputViewController {
     private var inputCoordinator: InputCoordinator?
     private var isEngineReady = false
     private var engineWarmupFailed = false
+    private var loadedRimePackVersion: UInt64 = 0
+    private var loadedRimePackID: UUID?
+    private var failedExternalPackVersion: UInt64?
     private var desiredChineseActive = true
     private var lastIsAsciiContext: Bool?
     private var pendingKeyActions: [KeyAction] = []
@@ -56,7 +65,18 @@ final class KeyboardViewController: UIInputViewController {
             forSecurityApplicationGroupIdentifier: Self.appGroupIdentifier
         ) {
             presetStore = PresetLibraryStore(rootDirectory: containerURL)
+            snippetStore = SnippetStore(rootDirectory: containerURL)
+            rimePackStore = RimePackStore(rootDirectory: containerURL)
         }
+
+        let appSupportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        clipboardStore = ClipboardHistoryStore(
+            fileURL: appSupportDir.appendingPathComponent("clipboard_history.json", isDirectory: false)
+        )
+
+        oneHandedMode = UserDefaults.standard.string(forKey: Self.extensionOneHandedModeKey)
+            .flatMap(OneHandedMode.init(rawValue:)) ?? .off
 
         let initial = loadInitialPreset()
         currentPreset = initial.preset
@@ -89,6 +109,24 @@ final class KeyboardViewController: UIInputViewController {
                 self?.handleCursorMove(delta: delta)
             }
         )
+        canvasView.oneHandedMode = oneHandedMode
+        canvasView.snippets = loadSnippetsReadOnly()
+        canvasView.clipboardEntries = clipboardStore?.loadEntries() ?? []
+        canvasView.onChangeOneHandedMode = { [weak self] mode in
+            self?.setOneHandedMode(mode)
+        }
+        canvasView.onCaptureClipboard = { [weak self] in
+            self?.handleCaptureClipboard()
+        }
+        canvasView.onToggleClipboardPin = { [weak self] id in
+            self?.handleToggleClipboardPin(id: id)
+        }
+        canvasView.onDeleteClipboardEntry = { [weak self] id in
+            self?.handleDeleteClipboardEntry(id: id)
+        }
+        canvasView.onClearUnpinnedClipboard = { [weak self] in
+            self?.handleClearUnpinnedClipboard()
+        }
         canvasView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(canvasView)
 
@@ -113,6 +151,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         refreshPresetFromStore()
+        refreshRimePackIfNeeded()
         keyboardView?.isDarkAppearance = isDarkInterface
         keyboardView?.needsInputModeSwitchKey = needsInputModeSwitchKey
         updateHeightConstraint()
@@ -189,27 +228,109 @@ final class KeyboardViewController: UIInputViewController {
         syncFeedbackView()
     }
 
-    // MARK: - Engine Warmup & Event Queuing
+    // MARK: - Engine Warmup & External Rime Pack Hot-Switch
 
-    private func startEngineWarmupIfNeeded() {
+    private struct ResolvedRimeSource {
+        let sharedDataDir: URL
+        let schemaId: String
+        let packID: UUID?
+        let indexVersion: UInt64
+        let isExternal: Bool
+        let preflightFailed: Bool
+    }
+
+    private func bundledRimeDataDir() -> URL? {
+        Bundle(for: Self.self).resourceURL?.appendingPathComponent("RimeData", isDirectory: true)
+    }
+
+    private func resolveRimeSource(forceBundled: Bool = false) -> ResolvedRimeSource? {
+        guard let bundledDir = bundledRimeDataDir() else { return nil }
+        let index = rimePackStore?.loadIndex()
+        let version = index?.version ?? 0
+
+        if !forceBundled,
+           let store = rimePackStore,
+           let activeID = index?.activePackId,
+           let summary = index?.packs.first(where: { $0.id == activeID }) {
+            let packDir = store.packDirectory(id: activeID)
+            let fm = FileManager.default
+            let defaultExists = fm.fileExists(atPath: packDir.appendingPathComponent("default.yaml").path)
+            let size = Self.directorySizeBytes(at: packDir, fileManager: fm)
+            if defaultExists && size > 0 && size <= RimePackStore.maxCompiledPackBytes {
+                return ResolvedRimeSource(
+                    sharedDataDir: packDir,
+                    schemaId: summary.schemaId,
+                    packID: activeID,
+                    indexVersion: version,
+                    isExternal: true,
+                    preflightFailed: false
+                )
+            }
+            return ResolvedRimeSource(
+                sharedDataDir: bundledDir,
+                schemaId: "freekey_pinyin",
+                packID: nil,
+                indexVersion: version,
+                isExternal: false,
+                preflightFailed: true
+            )
+        }
+
+        return ResolvedRimeSource(
+            sharedDataDir: bundledDir,
+            schemaId: "freekey_pinyin",
+            packID: nil,
+            indexVersion: version,
+            isExternal: false,
+            preflightFailed: false
+        )
+    }
+
+    private func refreshRimePackIfNeeded() {
+        guard let index = rimePackStore?.loadIndex() else { return }
+        if index.version == loadedRimePackVersion && index.activePackId == loadedRimePackID {
+            return
+        }
+        if failedExternalPackVersion == index.version && loadedRimePackID == nil {
+            return
+        }
+        engineWarmupTask?.cancel()
+        engineWarmupTask = nil
+        inputCoordinator?.clearComposition()
+        inputCoordinator = nil
+        inputEngine = nil
+        isEngineReady = false
+        engineWarmupFailed = false
+        startEngineWarmupIfNeeded()
+    }
+
+    private func startEngineWarmupIfNeeded(forceBundled: Bool = false) {
         guard inputEngine == nil, engineWarmupTask == nil else { return }
-        guard let sharedDataDir = Bundle(for: Self.self).resourceURL?
-            .appendingPathComponent("RimeData", isDirectory: true) else {
+        guard let resolved = resolveRimeSource(forceBundled: forceBundled) else {
             engineWarmupFailed = true
             drainPendingKeyActionsAsDirectInput()
             return
         }
+
+        loadedRimePackVersion = resolved.indexVersion
+        loadedRimePackID = resolved.packID
+        if resolved.preflightFailed && failedExternalPackVersion != resolved.indexVersion {
+            failedExternalPackVersion = resolved.indexVersion
+            keyboardView?.showTransientBanner(Self.externalRimeFallbackBanner)
+        }
+
         let appSupportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let userDataDir = appSupportDir.appendingPathComponent("rime_user", isDirectory: true)
         let config = RimeEngineConfiguration(
-            sharedDataDir: sharedDataDir,
+            sharedDataDir: resolved.sharedDataDir,
             userDataDir: userDataDir,
-            schemaId: "freekey_pinyin",
+            schemaId: resolved.schemaId,
             isEphemeral: false
         )
         let engine = RimeInputEngine(configuration: config)
         let coordinator = InputCoordinator(engine: engine)
+        coordinator.isChineseActive = desiredChineseActive
         inputEngine = engine
         inputCoordinator = coordinator
 
@@ -221,13 +342,41 @@ final class KeyboardViewController: UIInputViewController {
                 self.isEngineReady = true
                 coordinator.setAsciiContext(self.isCurrentKeyboardTypeAscii)
                 self.drainPendingKeyActions()
+                self.engineWarmupTask = nil
             } catch {
                 guard !Task.isCancelled else { return }
-                self.engineWarmupFailed = true
-                self.drainPendingKeyActionsAsDirectInput()
+                self.engineWarmupTask = nil
+                if resolved.isExternal {
+                    self.failedExternalPackVersion = resolved.indexVersion
+                    self.inputCoordinator = nil
+                    self.inputEngine = nil
+                    self.isEngineReady = false
+                    self.keyboardView?.showTransientBanner(Self.externalRimeFallbackBanner)
+                    self.startEngineWarmupIfNeeded(forceBundled: true)
+                } else {
+                    self.engineWarmupFailed = true
+                    self.drainPendingKeyActionsAsDirectInput()
+                }
             }
-            self.engineWarmupTask = nil
         }
+    }
+
+    private static func directorySizeBytes(at root: URL, fileManager fm: FileManager) -> Int64 {
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]
+        ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        while let fileURL = enumerator.nextObject() as? URL {
+            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true else {
+                continue
+            }
+            total += Int64(values.fileSize ?? 0)
+        }
+        return total
     }
 
     private func drainPendingKeyActions() {
@@ -284,6 +433,15 @@ final class KeyboardViewController: UIInputViewController {
 
         case .pasteClipboard:
             handlePasteClipboard()
+
+        case .toggleOneHanded:
+            cycleOneHandedMode()
+
+        case .openSnippets:
+            keyboardView?.snippets = loadSnippetsReadOnly()
+
+        case .openClipboardHistory:
+            keyboardView?.clipboardEntries = clipboardStore?.loadEntries() ?? []
 
         case .toggleLanguage:
             handleLanguageToggle()
@@ -404,6 +562,62 @@ final class KeyboardViewController: UIInputViewController {
         forwardToEngineOrQueue(.insertText(text))
     }
 
+    private func cycleOneHandedMode() {
+        let next: OneHandedMode
+        switch oneHandedMode {
+        case .off:
+            next = .right
+        case .right:
+            next = .left
+        case .left:
+            next = .off
+        }
+        setOneHandedMode(next)
+    }
+
+    private func setOneHandedMode(_ mode: OneHandedMode) {
+        oneHandedMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.extensionOneHandedModeKey)
+        keyboardView?.oneHandedMode = mode
+    }
+
+    private func loadSnippetsReadOnly() -> [SnippetItem] {
+        guard let store = snippetStore,
+              FileManager.default.fileExists(atPath: store.fileURL.path) else {
+            return SnippetStore.starterItems
+        }
+        return store.loadAll()
+    }
+
+    private func handleCaptureClipboard() {
+        guard hasFullAccess else {
+            keyboardView?.showTransientBanner(Self.noFullAccessClipboardBanner)
+            return
+        }
+        guard let text = UIPasteboard.general.string,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            keyboardView?.showTransientBanner("当前剪贴板无文本内容")
+            return
+        }
+        _ = try? clipboardStore?.record(text)
+        keyboardView?.clipboardEntries = clipboardStore?.loadEntries() ?? []
+    }
+
+    private func handleToggleClipboardPin(id: UUID) {
+        try? clipboardStore?.togglePin(id: id)
+        keyboardView?.clipboardEntries = clipboardStore?.loadEntries() ?? []
+    }
+
+    private func handleDeleteClipboardEntry(id: UUID) {
+        try? clipboardStore?.delete(id: id)
+        keyboardView?.clipboardEntries = clipboardStore?.loadEntries() ?? []
+    }
+
+    private func handleClearUnpinnedClipboard() {
+        try? clipboardStore?.clearUnpinned()
+        keyboardView?.clipboardEntries = clipboardStore?.loadEntries() ?? []
+    }
+
     private func applyCoordinatorOutput(_ output: CoordinatorOutput) {
         if output.deleteBackwardCount > 0 {
             for _ in 0..<output.deleteBackwardCount {
@@ -520,7 +734,7 @@ final class KeyboardViewController: UIInputViewController {
         let soundEnabled = feedback.soundEnabled
         audioFeedbackView?.isSoundEnabled = soundEnabled
         if soundEnabled {
-            UIDevice.current.playInputClick()
+            KeySoundPlayer.shared.play(feedback.soundProfile)
         }
     }
 }

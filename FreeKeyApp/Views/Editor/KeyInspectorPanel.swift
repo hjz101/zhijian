@@ -425,6 +425,9 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
     case dismissKeyboard = "收起键盘"
     case moveCursor = "光标移动"
     case pasteClipboard = "粘贴"
+    case toggleOneHanded = "单手模式"
+    case openSnippets = "常用语"
+    case openClipboardHistory = "剪贴板历史"
 
     var id: String { rawValue }
 
@@ -443,6 +446,9 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
         case .dismissKeyboard: self = .dismissKeyboard
         case .moveCursor: self = .moveCursor
         case .pasteClipboard: self = .pasteClipboard
+        case .toggleOneHanded: self = .toggleOneHanded
+        case .openSnippets: self = .openSnippets
+        case .openClipboardHistory: self = .openClipboardHistory
         }
     }
 
@@ -461,6 +467,9 @@ private enum KeyActionKind: String, CaseIterable, Identifiable {
         case .dismissKeyboard: return .dismissKeyboard
         case .moveCursor: return .moveCursor(-1)
         case .pasteClipboard: return .pasteClipboard
+        case .toggleOneHanded: return .toggleOneHanded
+        case .openSnippets: return .openSnippets
+        case .openClipboardHistory: return .openClipboardHistory
         }
     }
 }
@@ -539,7 +548,8 @@ private struct KeyActionEditor: View {
                 .font(.caption)
 
             case .backspace, .space, .enter, .shift, .toggleLanguage,
-                 .switchPreset, .nextKeyboard, .dismissKeyboard, .pasteClipboard:
+                 .switchPreset, .nextKeyboard, .dismissKeyboard, .pasteClipboard,
+                 .toggleOneHanded, .openSnippets, .openClipboardHistory:
                 EmptyView()
             }
         }
