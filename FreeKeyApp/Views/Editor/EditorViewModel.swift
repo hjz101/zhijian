@@ -26,7 +26,14 @@ enum ResizeHandle: CaseIterable, Equatable, Sendable {
     case bottomRight
 }
 
-/// Errors raised while importing and compressing a custom background image.
+/// Target surface for importing a keycap image texture.
+enum KeycapTextureTarget: Equatable, Sendable {
+    case globalNormal(isDark: Bool)
+    case globalSpecial(isDark: Bool)
+    case selectedKey
+}
+
+/// Errors raised while importing and compressing a custom background or keycap texture image.
 enum BackgroundImageError: LocalizedError, Equatable {
     case invalidImageData
     case encodingFailed
@@ -37,30 +44,46 @@ enum BackgroundImageError: LocalizedError, Equatable {
         case .invalidImageData:
             return "无法解析所选图片，请更换其他照片重试。"
         case .encodingFailed:
-            return "压缩背景图片失败，请重试。"
+            return "压缩图片失败，请重试。"
         case .sizeLimitExceeded:
-            return "压缩后图片仍超过 1 MB 上限，请选择分辨率更低或画面更简洁的图片。"
+            return "压缩后图片仍超过大小上限，请选择分辨率更低或画面更简洁的图片。"
         }
     }
 }
 
-/// State controller for the WYSIWYG free-canvas editor, undo/redo history, alignment snapping, and staged background assets.
+/// State controller for the WYSIWYG free-canvas editor, undo/redo history, multi-select batch layout,
+/// alignment snapping, staged image/texture assets, and local touch-offset heatmap optimization.
 @MainActor
 @Observable
 final class EditorViewModel {
     private nonisolated static let maxBackgroundPixelSize = 1290
     private nonisolated static let maxBackgroundBytes = 1 * 1024 * 1024
+    private nonisolated static let maxTexturePixelSize = 256
+    private nonisolated static let maxTextureBytes = 256 * 1024
     private static let maxUndoDepth = 50
 
     var draft: KeyboardPreset
     var activeLayer: LayerId = .main
     var selectedKeyID: UUID?
+    var isMultiSelectMode: Bool = false {
+        didSet {
+            if !isMultiSelectMode {
+                selectedKeyIDs = selectedKeyID.map { [$0] } ?? []
+            } else if let selectedKeyID {
+                selectedKeyIDs.insert(selectedKeyID)
+            }
+        }
+    }
+    var selectedKeyIDs: Set<UUID> = []
     var magneticSnapEnabled: Bool = true
     var isPreviewDark: Bool = false
     var isLandscapePreview: Bool = false
     var isTestMode: Bool = false
     var inspectorTab: EditorInspectorTab = .key
+    var showHeatmapOverlay: Bool = false
+    var touchHeatmap: PresetTouchHeatmap?
     var errorMessage: String?
+    var infoMessage: String?
 
     private(set) var alignmentGuides: [AlignmentGuide] = []
     private(set) var overlappingKeyIDs: Set<UUID> = []
@@ -74,6 +97,7 @@ final class EditorViewModel {
     private var batchStartSnapshot: KeyboardPreset?
 
     private let existingAssetURLProvider: ((UUID, String) -> URL)?
+    private let heatmapStore: TouchHeatmapStore
     private nonisolated let stagingDirectory: URL
 
     var canUndo: Bool { !undoStack.isEmpty }
@@ -92,14 +116,23 @@ final class EditorViewModel {
         isPreviewDark ? draft.skin.dark : draft.skin.light
     }
 
+    var activeLayerHeatmapStats: [KeyTouchOffsetStat] {
+        (touchHeatmap?.stats ?? []).filter { $0.layerId == activeLayer }
+    }
+
     init(
         preset: KeyboardPreset,
-        assetURLProvider: ((UUID, String) -> URL)? = nil
+        assetURLProvider: ((UUID, String) -> URL)? = nil,
+        heatmapRootDirectory: URL? = nil
     ) {
         self.draft = preset.sanitized()
         self.existingAssetURLProvider = assetURLProvider
+        self.heatmapStore = TouchHeatmapStore(
+            rootDirectory: heatmapRootDirectory ?? PresetGalleryStore.defaultStorageRootURL()
+        )
         self.stagingDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("freekey-editor-assets-\(UUID().uuidString)", isDirectory: true)
+        reloadHeatmap()
     }
 
     deinit {
@@ -113,8 +146,9 @@ final class EditorViewModel {
         activeLayer = layer
         alignmentGuides = []
         overlappingKeyIDs = []
-        if let selectedKeyID,
-           !(draft.layers[layer]?.keys.contains(where: { $0.id == selectedKeyID }) ?? false) {
+        let validIDs = Set(draft.layers[layer]?.keys.map(\.id) ?? [])
+        selectedKeyIDs = selectedKeyIDs.intersection(validIDs)
+        if let selectedKeyID, !validIDs.contains(selectedKeyID) {
             self.selectedKeyID = nil
         } else if let selectedKey {
             recomputeOverlaps(for: selectedKey)
@@ -129,12 +163,126 @@ final class EditorViewModel {
             keys: currentLayerKeys,
             snapGapRadius: draft.canvas.snapGapRadius
         )
+        if isMultiSelectMode {
+            if let hit {
+                toggleKeySelection(id: hit.id)
+            }
+            alignmentGuides = []
+            overlappingKeyIDs = []
+            return
+        }
+
         selectedKeyID = hit?.id
+        selectedKeyIDs = hit.map { [$0.id] } ?? []
         alignmentGuides = []
         if let hit {
             recomputeOverlaps(for: hit)
         } else {
             overlappingKeyIDs = []
+        }
+    }
+
+    func toggleKeySelection(id: UUID) {
+        if selectedKeyIDs.contains(id) {
+            selectedKeyIDs.remove(id)
+            if selectedKeyID == id {
+                selectedKeyID = selectedKeyIDs.first
+            }
+        } else {
+            selectedKeyIDs.insert(id)
+            selectedKeyID = id
+        }
+    }
+
+    func selectAllKeysInActiveLayer() {
+        isMultiSelectMode = true
+        let ids = Set(currentLayerKeys.map(\.id))
+        selectedKeyIDs = ids
+        if selectedKeyID == nil {
+            selectedKeyID = currentLayerKeys.first?.id
+        }
+    }
+
+    func clearMultiSelection() {
+        selectedKeyIDs = []
+        selectedKeyID = nil
+        alignmentGuides = []
+        overlappingKeyIDs = []
+    }
+
+    func alignSelectedKeys(_ alignment: BatchAlignment) {
+        guard selectedKeyIDs.count >= 2,
+              let keys = draft.layers[activeLayer]?.keys else {
+            return
+        }
+        let updated = CanvasBatchLayoutEngine.align(keys, selectedIDs: selectedKeyIDs, alignment: alignment)
+        guard updated != keys else { return }
+        pushUndoSnapshot(draft)
+        draft.layers[activeLayer]?.keys = updated
+        alignmentGuides = []
+        syncSelectionAndOverlapsAfterStateChange()
+    }
+
+    func distributeSelectedKeys(_ mode: BatchDistribution) {
+        let minRequired = (mode == .horizontal || mode == .vertical) ? 3 : 2
+        guard selectedKeyIDs.count >= minRequired,
+              let keys = draft.layers[activeLayer]?.keys else {
+            return
+        }
+        let updated = CanvasBatchLayoutEngine.distribute(keys, selectedIDs: selectedKeyIDs, mode: mode)
+        guard updated != keys else { return }
+        pushUndoSnapshot(draft)
+        draft.layers[activeLayer]?.keys = updated
+        alignmentGuides = []
+        syncSelectionAndOverlapsAfterStateChange()
+    }
+
+    // MARK: - Touch Heatmap & Ergonomic Optimization
+
+    func reloadHeatmap() {
+        touchHeatmap = heatmapStore.load(presetId: draft.id)
+    }
+
+    func recordLiveTestTouchSample(keyId: UUID, dx: Double, dy: Double) {
+        guard draft.canvas.touchHeatmapEnabled else { return }
+        if let updated = try? heatmapStore.recordBatch(
+            presetId: draft.id,
+            samples: [(keyId: keyId, layerId: activeLayer, dx: dx, dy: dy)]
+        ) {
+            touchHeatmap = updated
+        }
+    }
+
+    @discardableResult
+    func applyErgonomicAdjustment() -> Int {
+        guard let heatmap = touchHeatmap,
+              let keys = draft.layers[activeLayer]?.keys else {
+            return 0
+        }
+        let (optimized, count) = ErgonomicLayoutOptimizer.optimize(
+            keys: keys,
+            layerId: activeLayer,
+            heatmap: heatmap
+        )
+        guard count > 0 else {
+            infoMessage = "当前层暂无达到微调条件的偏移按键（需单键 ≥ 5 次采样且平均偏移 ≥ 8%）。"
+            return 0
+        }
+        pushUndoSnapshot(draft)
+        draft.layers[activeLayer]?.keys = optimized
+        alignmentGuides = []
+        syncSelectionAndOverlapsAfterStateChange()
+        infoMessage = "已根据本地落点热力图微调 \(count) 个按键位置（可撤销）。"
+        return count
+    }
+
+    func resetHeatmap() {
+        do {
+            try heatmapStore.reset(presetId: draft.id)
+            touchHeatmap = PresetTouchHeatmap(presetId: draft.id)
+            infoMessage = "已清空当前方案的本地热力图统计数据。"
+        } catch {
+            errorMessage = "清空热力图失败：\(error.localizedDescription)"
         }
     }
 
@@ -298,6 +446,7 @@ final class EditorViewModel {
         layer.keys.append(newKey)
         draft.layers[activeLayer] = layer
         selectedKeyID = newKey.id
+        selectedKeyIDs = [newKey.id]
         alignmentGuides = []
         recomputeOverlaps(for: newKey)
         return newKey
@@ -321,6 +470,7 @@ final class EditorViewModel {
         layer.keys.append(copy)
         draft.layers[activeLayer] = layer
         selectedKeyID = copy.id
+        selectedKeyIDs = [copy.id]
         alignmentGuides = []
         recomputeOverlaps(for: copy)
         return copy
@@ -332,9 +482,11 @@ final class EditorViewModel {
             return
         }
         pushUndoSnapshot(draft)
+        let removedID = keys[keyIndex].id
         keys.remove(at: keyIndex)
         draft.layers[activeLayer]?.keys = keys
-        selectedKeyID = nil
+        selectedKeyIDs.remove(removedID)
+        selectedKeyID = selectedKeyIDs.first
         alignmentGuides = []
         overlappingKeyIDs = []
     }
@@ -406,20 +558,20 @@ final class EditorViewModel {
         syncSelectionAndOverlapsAfterStateChange()
     }
 
-    // MARK: - Background Images & Assets
+    // MARK: - Background Images, Keycap Textures & Assets
 
     func setBackgroundImage(_ imageData: Data, forLight: Bool) async throws {
         let compressedJPEG = try await Task.detached(priority: .userInitiated) {
-            try Self.downsampleAndEncodeJPEG(from: imageData)
+            try Self.downsampleAndEncodeJPEG(
+                from: imageData,
+                maxSizes: [maxBackgroundPixelSize, 960, 720],
+                maxBytes: maxBackgroundBytes
+            )
         }.value
         let side = forLight ? "light" : "dark"
         let assetName = "bg_\(side)_\(UUID().uuidString.prefix(8).lowercased()).jpg"
 
-        let fm = FileManager.default
-        try fm.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
-        let stagedURL = stagingDirectory.appendingPathComponent(assetName, isDirectory: false)
-        try compressedJPEG.write(to: stagedURL, options: .atomic)
-        pendingAssets[assetName] = compressedJPEG
+        try stageAsset(name: assetName, data: compressedJPEG)
 
         pushUndoSnapshot(draft)
         let existingBackground = forLight ? draft.skin.light.background : draft.skin.dark.background
@@ -448,6 +600,46 @@ final class EditorViewModel {
         }
     }
 
+    func setKeycapTexture(_ imageData: Data, target: KeycapTextureTarget) async throws {
+        let encoded = try await Task.detached(priority: .userInitiated) {
+            try Self.downsampleAndEncodeTexture(from: imageData)
+        }.value
+        let ext = encoded.isPNG ? "png" : "jpg"
+        let assetName = "tex_\(UUID().uuidString.prefix(8).lowercased()).\(ext)"
+        try stageAsset(name: assetName, data: encoded.data)
+
+        switch target {
+        case let .globalNormal(isDark):
+            pushUndoSnapshot(draft)
+            if isDark {
+                draft.skin.dark.keyStyle.textureAssetName = assetName
+            } else {
+                draft.skin.light.keyStyle.textureAssetName = assetName
+            }
+        case let .globalSpecial(isDark):
+            pushUndoSnapshot(draft)
+            if isDark {
+                draft.skin.dark.specialKeyStyle.textureAssetName = assetName
+            } else {
+                draft.skin.light.specialKeyStyle.textureAssetName = assetName
+            }
+        case .selectedKey:
+            updateSelectedKey { key in
+                var override = key.styleOverride ?? KeyStyleOverride()
+                override.textureAssetName = assetName
+                key.styleOverride = override
+            }
+        }
+    }
+
+    private func stageAsset(name: String, data: Data) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+        let stagedURL = stagingDirectory.appendingPathComponent(name, isDirectory: false)
+        try data.write(to: stagedURL, options: .atomic)
+        pendingAssets[name] = data
+    }
+
     func assetURL(for assetName: String) -> URL? {
         guard !assetName.isEmpty,
               assetName != ".",
@@ -463,12 +655,25 @@ final class EditorViewModel {
         return existingAssetURLProvider?(draft.id, assetName)
     }
 
-    /// Returns only unsaved staged image bytes still referenced by the current draft.
+    /// Returns only unsaved staged image & keycap texture bytes still referenced by the current draft.
     func assetsToPersist() -> [String: Data] {
         var referenced = Set<String>()
         for palette in [draft.skin.light, draft.skin.dark] {
-            if case let .image(assetName, _, _, _) = palette.background {
+            if case let .image(assetName, _, _, _) = palette.background, !assetName.isEmpty {
                 referenced.insert(assetName)
+            }
+            if let normalTex = palette.keyStyle.textureAssetName, !normalTex.isEmpty {
+                referenced.insert(normalTex)
+            }
+            if let specialTex = palette.specialKeyStyle.textureAssetName, !specialTex.isEmpty {
+                referenced.insert(specialTex)
+            }
+        }
+        for layer in draft.layers.values {
+            for key in layer.keys {
+                if let keyTex = key.styleOverride?.textureAssetName, !keyTex.isEmpty {
+                    referenced.insert(keyTex)
+                }
             }
         }
         return pendingAssets.filter { referenced.contains($0.key) }
@@ -517,6 +722,8 @@ final class EditorViewModel {
     }
 
     private func syncSelectionAndOverlapsAfterStateChange() {
+        let validIDs = Set(currentLayerKeys.map(\.id))
+        selectedKeyIDs = selectedKeyIDs.intersection(validIDs)
         if let selectedKey {
             recomputeOverlaps(for: selectedKey)
         } else {
@@ -525,13 +732,51 @@ final class EditorViewModel {
         }
     }
 
-    private nonisolated static func downsampleAndEncodeJPEG(from imageData: Data) throws -> Data {
+    private nonisolated static func downsampleAndEncodeTexture(from imageData: Data) throws -> (data: Data, isPNG: Bool) {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, sourceOptions as CFDictionary) else {
+            throw BackgroundImageError.invalidImageData
+        }
+        let thumbnailOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxTexturePixelSize,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) else {
+            throw BackgroundImageError.invalidImageData
+        }
+
+        let alphaInfo = cgImage.alphaInfo
+        let hasAlpha = (alphaInfo == .first || alphaInfo == .last || alphaInfo == .premultipliedFirst || alphaInfo == .premultipliedLast)
+        if hasAlpha {
+            let pngOutput = NSMutableData()
+            if let dest = CGImageDestinationCreateWithData(pngOutput, UTType.png.identifier as CFString, 1, nil) {
+                CGImageDestinationAddImage(dest, cgImage, nil)
+                if CGImageDestinationFinalize(dest), pngOutput.length <= maxTextureBytes {
+                    return (pngOutput as Data, true)
+                }
+            }
+        }
+
+        let jpeg = try downsampleAndEncodeJPEG(
+            from: imageData,
+            maxSizes: [maxTexturePixelSize, 192, 128],
+            maxBytes: maxTextureBytes
+        )
+        return (jpeg, false)
+    }
+
+    private nonisolated static func downsampleAndEncodeJPEG(
+        from imageData: Data,
+        maxSizes: [Int],
+        maxBytes: Int
+    ) throws -> Data {
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithData(imageData as CFData, sourceOptions as CFDictionary) else {
             throw BackgroundImageError.invalidImageData
         }
 
-        let maxSizes = [maxBackgroundPixelSize, 960, 720]
         let qualities: [CGFloat] = [0.85, 0.72, 0.58, 0.44, 0.30, 0.18]
         var encodedAny = false
 
@@ -564,7 +809,7 @@ final class EditorViewModel {
                     throw BackgroundImageError.encodingFailed
                 }
                 encodedAny = true
-                if output.length <= maxBackgroundBytes {
+                if output.length <= maxBytes {
                     return output as Data
                 }
             }

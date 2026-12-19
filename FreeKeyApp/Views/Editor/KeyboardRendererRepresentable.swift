@@ -21,6 +21,8 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
     var onSelectCandidate: ((Int) -> Void)?
     var onRequestMoreCandidates: (() -> Void)?
     var onCursorMove: ((Int) -> Void)?
+    var onMoveCursorVertical: ((Int) -> Void)?
+    var onTouchSample: ((UUID, Double, Double) -> Void)?
 
     final class Coordinator {
         var assetResolver: (String) -> URL? = { _ in nil }
@@ -28,6 +30,8 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
         var onSelectCandidate: ((Int) -> Void)?
         var onRequestMoreCandidates: (() -> Void)?
         var onCursorMove: ((Int) -> Void)?
+        var onMoveCursorVertical: ((Int) -> Void)?
+        var onTouchSample: ((UUID, Double, Double) -> Void)?
         var lastPreedit: String = ""
         var lastCandidates: [CandidateItem] = []
         var lastHasMoreCandidates: Bool = false
@@ -45,6 +49,8 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
         coordinator.onSelectCandidate = onSelectCandidate
         coordinator.onRequestMoreCandidates = onRequestMoreCandidates
         coordinator.onCursorMove = onCursorMove
+        coordinator.onMoveCursorVertical = onMoveCursorVertical
+        coordinator.onTouchSample = onTouchSample
         coordinator.lastPreedit = preedit
         coordinator.lastCandidates = candidates
         coordinator.lastHasMoreCandidates = hasMoreCandidates
@@ -72,6 +78,12 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
                 coordinator?.onCursorMove?(delta)
             }
         )
+        view.onMoveCursorVertical = { [weak coordinator] steps in
+            coordinator?.onMoveCursorVertical?(steps)
+        }
+        view.onTouchSample = { [weak coordinator] keyID, dx, dy in
+            coordinator?.onTouchSample?(keyID, dx, dy)
+        }
         view.isShifted = isShifted
         view.isCapsLocked = isCapsLocked
         view.updateComposition(
@@ -90,6 +102,8 @@ struct KeyboardRendererRepresentable: UIViewRepresentable {
         coordinator.onSelectCandidate = onSelectCandidate
         coordinator.onRequestMoreCandidates = onRequestMoreCandidates
         coordinator.onCursorMove = onCursorMove
+        coordinator.onMoveCursorVertical = onMoveCursorVertical
+        coordinator.onTouchSample = onTouchSample
 
         if uiView.renderMode != renderMode {
             uiView.renderMode = renderMode

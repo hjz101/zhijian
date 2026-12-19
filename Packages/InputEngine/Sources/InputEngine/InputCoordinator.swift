@@ -172,7 +172,8 @@ public final class InputCoordinator {
              .openSnippets,
              .openClipboardHistory,
              .openEmojiPanel,
-             .cycleInputSchema:
+             .cycleInputSchema,
+             .toggleTrackpad:
             return stateOutput()
         }
     }

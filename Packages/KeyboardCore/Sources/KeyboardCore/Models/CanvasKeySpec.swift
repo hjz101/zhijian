@@ -14,6 +14,21 @@ public enum LayerId: String, Codable, Hashable, Sendable, CaseIterable, CodingKe
     case numbers
 }
 
+/// Visual keycap geometry rendered inside the key's normalized frame.
+public enum KeyShape: String, Codable, Hashable, Sendable, CaseIterable {
+    case roundedRect
+    case capsule
+    case circle
+
+    public var displayName: String {
+        switch self {
+        case .roundedRect: return "圆角矩形"
+        case .capsule: return "胶囊"
+        case .circle: return "正圆"
+        }
+    }
+}
+
 /// Action executed by a key on tap, swipe, or long press.
 public enum KeyAction: Codable, Hashable, Sendable {
     case character(String)
@@ -34,6 +49,7 @@ public enum KeyAction: Codable, Hashable, Sendable {
     case openClipboardHistory
     case openEmojiPanel
     case cycleInputSchema
+    case toggleTrackpad
 }
 
 /// Canvas rectangle in normalized coordinates `[0, 1]` relative to the key area.
@@ -86,6 +102,8 @@ public struct KeyStyleOverride: Codable, Hashable, Sendable {
     public var cornerRadius: Double?
     public var fontSize: Double?
     public var subFontSize: Double?
+    public var keyShape: KeyShape?
+    public var textureAssetName: String?
 
     public init(
         fillColor: HexColor? = nil,
@@ -97,7 +115,9 @@ public struct KeyStyleOverride: Codable, Hashable, Sendable {
         opacity: Double? = nil,
         cornerRadius: Double? = nil,
         fontSize: Double? = nil,
-        subFontSize: Double? = nil
+        subFontSize: Double? = nil,
+        keyShape: KeyShape? = nil,
+        textureAssetName: String? = nil
     ) {
         self.fillColor = fillColor
         self.pressedFillColor = pressedFillColor
@@ -109,10 +129,32 @@ public struct KeyStyleOverride: Codable, Hashable, Sendable {
         self.cornerRadius = cornerRadius
         self.fontSize = fontSize
         self.subFontSize = subFontSize
+        self.keyShape = keyShape
+        self.textureAssetName = textureAssetName
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.fillColor = try container.decodeIfPresent(HexColor.self, forKey: .fillColor)
+        self.pressedFillColor = try container.decodeIfPresent(HexColor.self, forKey: .pressedFillColor)
+        self.textColor = try container.decodeIfPresent(HexColor.self, forKey: .textColor)
+        self.subLabelColor = try container.decodeIfPresent(HexColor.self, forKey: .subLabelColor)
+        self.borderColor = try container.decodeIfPresent(HexColor.self, forKey: .borderColor)
+        self.borderWidth = try container.decodeIfPresent(Double.self, forKey: .borderWidth)
+        self.opacity = try container.decodeIfPresent(Double.self, forKey: .opacity)
+        self.cornerRadius = try container.decodeIfPresent(Double.self, forKey: .cornerRadius)
+        self.fontSize = try container.decodeIfPresent(Double.self, forKey: .fontSize)
+        self.subFontSize = try container.decodeIfPresent(Double.self, forKey: .subFontSize)
+        self.keyShape = try container.decodeIfPresent(KeyShape.self, forKey: .keyShape)
+        self.textureAssetName = try container.decodeIfPresent(String.self, forKey: .textureAssetName)
     }
 
     public func sanitized() -> KeyStyleOverride {
-        KeyStyleOverride(
+        let safeTexture: String? = textureAssetName.flatMap { name in
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return PresetPackageCodec.isSafeAssetName(trimmed) ? trimmed : nil
+        }
+        return KeyStyleOverride(
             fillColor: fillColor,
             pressedFillColor: pressedFillColor,
             textColor: textColor,
@@ -122,23 +164,34 @@ public struct KeyStyleOverride: Codable, Hashable, Sendable {
             opacity: opacity.map { $0.clamped(to: 0.0...1.0, fallback: 1.0) },
             cornerRadius: cornerRadius.map { $0.clamped(to: 0.0...32.0, fallback: 8.0) },
             fontSize: fontSize.map { $0.clamped(to: 8.0...40.0, fallback: 18.0) },
-            subFontSize: subFontSize.map { $0.clamped(to: 6.0...24.0, fallback: 10.0) }
+            subFontSize: subFontSize.map { $0.clamped(to: 6.0...24.0, fallback: 10.0) },
+            keyShape: keyShape,
+            textureAssetName: safeTexture
         )
     }
 }
 
 /// A single key positioned freely on a canvas layer.
 public struct CanvasKeySpec: Codable, Hashable, Sendable, Identifiable {
+    public static let maxLongPressCandidates = 10
+    public static let maxSymbolNameLength = 64
+
     public var id: UUID
     public var frame: NormalizedRect
     public var zIndex: Int
     public var label: String
     public var swipeUpLabel: String?
     public var swipeDownLabel: String?
+    public var swipeLeftLabel: String?
+    public var swipeRightLabel: String?
     public var primaryAction: KeyAction
     public var swipeUpAction: KeyAction?
     public var swipeDownAction: KeyAction?
+    public var swipeLeftAction: KeyAction?
+    public var swipeRightAction: KeyAction?
     public var longPressAction: KeyAction?
+    public var longPressCandidates: [String]?
+    public var symbolName: String?
     public var styleOverride: KeyStyleOverride?
 
     public init(
@@ -148,10 +201,16 @@ public struct CanvasKeySpec: Codable, Hashable, Sendable, Identifiable {
         label: String,
         swipeUpLabel: String? = nil,
         swipeDownLabel: String? = nil,
+        swipeLeftLabel: String? = nil,
+        swipeRightLabel: String? = nil,
         primaryAction: KeyAction,
         swipeUpAction: KeyAction? = nil,
         swipeDownAction: KeyAction? = nil,
+        swipeLeftAction: KeyAction? = nil,
+        swipeRightAction: KeyAction? = nil,
         longPressAction: KeyAction? = nil,
+        longPressCandidates: [String]? = nil,
+        symbolName: String? = nil,
         styleOverride: KeyStyleOverride? = nil
     ) {
         self.id = id
@@ -160,25 +219,72 @@ public struct CanvasKeySpec: Codable, Hashable, Sendable, Identifiable {
         self.label = label
         self.swipeUpLabel = swipeUpLabel
         self.swipeDownLabel = swipeDownLabel
+        self.swipeLeftLabel = swipeLeftLabel
+        self.swipeRightLabel = swipeRightLabel
         self.primaryAction = primaryAction
         self.swipeUpAction = swipeUpAction
         self.swipeDownAction = swipeDownAction
+        self.swipeLeftAction = swipeLeftAction
+        self.swipeRightAction = swipeRightAction
         self.longPressAction = longPressAction
+        self.longPressCandidates = longPressCandidates
+        self.symbolName = symbolName
         self.styleOverride = styleOverride
     }
 
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.frame = try container.decode(NormalizedRect.self, forKey: .frame)
+        self.zIndex = try container.decodeIfPresent(Int.self, forKey: .zIndex) ?? 0
+        self.label = try container.decode(String.self, forKey: .label)
+        self.swipeUpLabel = try container.decodeIfPresent(String.self, forKey: .swipeUpLabel)
+        self.swipeDownLabel = try container.decodeIfPresent(String.self, forKey: .swipeDownLabel)
+        self.swipeLeftLabel = try container.decodeIfPresent(String.self, forKey: .swipeLeftLabel)
+        self.swipeRightLabel = try container.decodeIfPresent(String.self, forKey: .swipeRightLabel)
+        self.primaryAction = try container.decode(KeyAction.self, forKey: .primaryAction)
+        self.swipeUpAction = try container.decodeIfPresent(KeyAction.self, forKey: .swipeUpAction)
+        self.swipeDownAction = try container.decodeIfPresent(KeyAction.self, forKey: .swipeDownAction)
+        self.swipeLeftAction = try container.decodeIfPresent(KeyAction.self, forKey: .swipeLeftAction)
+        self.swipeRightAction = try container.decodeIfPresent(KeyAction.self, forKey: .swipeRightAction)
+        self.longPressAction = try container.decodeIfPresent(KeyAction.self, forKey: .longPressAction)
+        self.longPressCandidates = try container.decodeIfPresent([String].self, forKey: .longPressCandidates)
+        self.symbolName = try container.decodeIfPresent(String.self, forKey: .symbolName)
+        self.styleOverride = try container.decodeIfPresent(KeyStyleOverride.self, forKey: .styleOverride)
+    }
+
     public func sanitized() -> CanvasKeySpec {
-        CanvasKeySpec(
+        let cleanCandidates: [String]? = longPressCandidates.flatMap { list in
+            let trimmed = list
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let capped = Array(trimmed.prefix(Self.maxLongPressCandidates))
+            return capped.isEmpty ? nil : capped
+        }
+
+        let cleanSymbol: String? = symbolName.flatMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return String(trimmed.prefix(Self.maxSymbolNameLength))
+        }
+
+        return CanvasKeySpec(
             id: id,
             frame: frame.clamped(),
             zIndex: zIndex,
             label: label,
             swipeUpLabel: swipeUpLabel,
             swipeDownLabel: swipeDownLabel,
+            swipeLeftLabel: swipeLeftLabel,
+            swipeRightLabel: swipeRightLabel,
             primaryAction: primaryAction,
             swipeUpAction: swipeUpAction,
             swipeDownAction: swipeDownAction,
+            swipeLeftAction: swipeLeftAction,
+            swipeRightAction: swipeRightAction,
             longPressAction: longPressAction,
+            longPressCandidates: cleanCandidates,
+            symbolName: cleanSymbol,
             styleOverride: styleOverride?.sanitized()
         )
     }

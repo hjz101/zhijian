@@ -195,13 +195,30 @@ final class PresetGalleryStore {
     // MARK: - Helpers
 
     private func collectReferencedAssets(for preset: KeyboardPreset) -> [String: Data] {
-        var collected: [String: Data] = [:]
+        var assetNames = Set<String>()
         for palette in [preset.skin.light, preset.skin.dark] {
-            if case let .image(assetName, _, _, _) = palette.background {
-                let url = libraryStore.assetURL(presetId: preset.id, assetName: assetName)
-                if let data = try? Data(contentsOf: url) {
-                    collected[assetName] = data
+            if case let .image(assetName, _, _, _) = palette.background, !assetName.isEmpty {
+                assetNames.insert(assetName)
+            }
+            if let normalTex = palette.keyStyle.textureAssetName, !normalTex.isEmpty {
+                assetNames.insert(normalTex)
+            }
+            if let specialTex = palette.specialKeyStyle.textureAssetName, !specialTex.isEmpty {
+                assetNames.insert(specialTex)
+            }
+        }
+        for layer in preset.layers.values {
+            for key in layer.keys {
+                if let keyTex = key.styleOverride?.textureAssetName, !keyTex.isEmpty {
+                    assetNames.insert(keyTex)
                 }
+            }
+        }
+        var collected: [String: Data] = [:]
+        for assetName in assetNames {
+            let url = libraryStore.assetURL(presetId: preset.id, assetName: assetName)
+            if let data = try? Data(contentsOf: url) {
+                collected[assetName] = data
             }
         }
         return collected

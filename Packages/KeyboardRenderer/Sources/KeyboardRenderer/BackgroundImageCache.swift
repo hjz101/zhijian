@@ -5,8 +5,9 @@ import Foundation
 import ImageIO
 import UIKit
 
-/// Memory-bounded background image loader using ImageIO downsampling and optional Gaussian blur.
-/// Keeps decoded pixel buffers sized to the keyboard viewport to stay safely inside iOS extension limits.
+/// Memory-bounded background & keycap texture image loader using ImageIO downsampling
+/// and optional Gaussian blur. Keeps decoded pixel buffers sized to the keyboard viewport
+/// to stay safely inside iOS extension limits.
 public final class BackgroundImageCache: @unchecked Sendable {
     private static let sharedLock = NSLock()
     private nonisolated(unsafe) static var sharedInstance: BackgroundImageCache?
@@ -31,12 +32,15 @@ public final class BackgroundImageCache: @unchecked Sendable {
     }
 
     private let cache = NSCache<NSString, UIImage>()
+    private let keycapTextureCache = NSCache<NSString, UIImage>()
     private let contextLock = NSLock()
     private var ciContext: CIContext?
 
     public init(totalCostLimitBytes: Int = 8 * 1024 * 1024, countLimit: Int = 2) {
         cache.totalCostLimit = max(1, totalCostLimitBytes)
         cache.countLimit = max(1, countLimit)
+        keycapTextureCache.totalCostLimit = 2 * 1024 * 1024
+        keycapTextureCache.countLimit = 16
     }
 
     /// Loads a downsampled (and optionally blurred) background image capped to `targetSize * scale`.
@@ -90,9 +94,47 @@ public final class BackgroundImageCache: @unchecked Sendable {
         return image
     }
 
-    /// Drops all cached decoded background images and releases any lazily created `CIContext`.
+    /// Loads a downsampled keycap texture capped at `maxPixelSize` (default 256 px) inside a 2 MB / 16-entry cache.
+    public func loadKeycapTexture(
+        assetURL: URL,
+        maxPixelSize: Int = 256,
+        scale: CGFloat
+    ) -> UIImage? {
+        guard scale.isFinite, scale > 0 else { return nil }
+        let clampedScale = max(1.0, scale)
+        let clampedPixels = min(max(32, maxPixelSize), 256)
+        let fileSignature = Self.fileSignature(for: assetURL)
+        let cacheKey = "tex|\(assetURL.standardizedFileURL.path)|\(fileSignature)|\(clampedPixels)" as NSString
+
+        if let cached = keycapTextureCache.object(forKey: cacheKey) {
+            return cached
+        }
+
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithURL(assetURL as CFURL, sourceOptions as CFDictionary) else {
+            return nil
+        }
+
+        let thumbnailOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: clampedPixels,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) else {
+            return nil
+        }
+
+        let image = UIImage(cgImage: cgImage, scale: clampedScale, orientation: .up)
+        let cost = max(1, cgImage.bytesPerRow * cgImage.height)
+        keycapTextureCache.setObject(image, forKey: cacheKey, cost: cost)
+        return image
+    }
+
+    /// Drops all cached decoded background & keycap texture images and releases any lazily created `CIContext`.
     public func purge() {
         cache.removeAllObjects()
+        keycapTextureCache.removeAllObjects()
         contextLock.lock()
         ciContext = nil
         contextLock.unlock()

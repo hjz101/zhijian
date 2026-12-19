@@ -25,12 +25,15 @@ final class KeyboardViewController: UIInputViewController {
     private static let externalRimeFallbackBanner = "外部词库加载失败，已回退内置词库"
     private static let maxUndoStackSize = 5
     private static let maxRecentEmojis = 24
+    private static let heatmapFlushThreshold = 20
 
     private var presetStore: PresetLibraryStore?
     private var snippetStore: SnippetStore?
     private var customPhraseStore: CustomPhraseStore?
     private var rimePackStore: RimePackStore?
+    private var heatmapStore: TouchHeatmapStore?
     private var clipboardStore: ClipboardHistoryStore?
+    private var pendingHeatmapSamples: [(keyId: UUID, layerId: LayerId, dx: Double, dy: Double)] = []
     private var currentPreset: KeyboardPreset = StarterTemplates.standard26Key()
     private var availablePresets: [PresetSummary] = []
     private var oneHandedMode: OneHandedMode = .off
@@ -81,6 +84,7 @@ final class KeyboardViewController: UIInputViewController {
             snippetStore = SnippetStore(rootDirectory: containerURL)
             customPhraseStore = CustomPhraseStore(rootDirectory: containerURL)
             rimePackStore = RimePackStore(rootDirectory: containerURL)
+            heatmapStore = TouchHeatmapStore(rootDirectory: containerURL)
         }
 
         let appSupportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -159,6 +163,12 @@ final class KeyboardViewController: UIInputViewController {
         canvasView.onBackspaceSwipeUndo = { [weak self] in
             self?.handleBackspaceSwipeUndo()
         }
+        canvasView.onMoveCursorVertical = { [weak self] steps in
+            self?.handleVerticalCursorMove(steps: steps)
+        }
+        canvasView.onTouchSample = { [weak self] keyId, dx, dy in
+            self?.handleTouchSample(keyId: keyId, dx: dx, dy: dy)
+        }
         canvasView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(canvasView)
 
@@ -195,6 +205,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        flushPendingHeatmapSamples()
         swipeDeleteUndoStack.removeAll(keepingCapacity: false)
     }
 
@@ -256,6 +267,7 @@ final class KeyboardViewController: UIInputViewController {
         availablePresets = resolved.entries
         keyboardView?.availablePresets = resolved.entries
         if resolved.preset != currentPreset {
+            flushPendingHeatmapSamples()
             let schemaChanged = resolved.preset.canvas.defaultSchemaId != currentPreset.canvas.defaultSchemaId
             currentPreset = resolved.preset
             keyboardView?.preset = resolved.preset
@@ -270,6 +282,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func handleSelectPreset(id: UUID) {
         guard let store = presetStore, let loaded = store.loadPreset(id: id) else { return }
+        flushPendingHeatmapSamples()
         UserDefaults.standard.set(id.uuidString, forKey: Self.extensionSelectedPresetIDKey)
         currentPreset = loaded
         keyboardView?.preset = loaded
@@ -581,6 +594,10 @@ final class KeyboardViewController: UIInputViewController {
         case .cycleInputSchema:
             cycleQuickRimeSlot()
 
+        case .toggleTrackpad:
+            swipeDeleteUndoStack.removeAll(keepingCapacity: false)
+            keyboardView?.presentTrackpadOverlay()
+
         case .toggleLanguage:
             handleLanguageToggle()
 
@@ -707,6 +724,42 @@ final class KeyboardViewController: UIInputViewController {
         guard delta != 0 else { return }
         swipeDeleteUndoStack.removeAll(keepingCapacity: false)
         textDocumentProxy.adjustTextPosition(byCharacterOffset: delta)
+    }
+
+    private func handleVerticalCursorMove(steps: Int) {
+        guard steps != 0 else { return }
+        swipeDeleteUndoStack.removeAll(keepingCapacity: false)
+        let direction: TrackpadVerticalDirection = steps < 0 ? .up : .down
+        for _ in 0..<abs(steps) {
+            let before = textDocumentProxy.documentContextBeforeInput ?? ""
+            let after = textDocumentProxy.documentContextAfterInput ?? ""
+            let offset = TrackpadLineNavigator.characterOffset(
+                direction: direction,
+                beforeCursor: before,
+                afterCursor: after
+            )
+            guard offset != 0 else { break }
+            textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
+        }
+    }
+
+    private func handleTouchSample(keyId: UUID, dx: Double, dy: Double) {
+        guard currentPreset.canvas.touchHeatmapEnabled else { return }
+        let layerId = keyboardView?.activeLayer ?? .main
+        pendingHeatmapSamples.append((keyId: keyId, layerId: layerId, dx: dx, dy: dy))
+        if pendingHeatmapSamples.count >= Self.heatmapFlushThreshold {
+            flushPendingHeatmapSamples()
+        }
+    }
+
+    private func flushPendingHeatmapSamples() {
+        guard !pendingHeatmapSamples.isEmpty else { return }
+        let batch = pendingHeatmapSamples
+        pendingHeatmapSamples.removeAll(keepingCapacity: false)
+        guard hasFullAccess, currentPreset.canvas.touchHeatmapEnabled, let store = heatmapStore else {
+            return
+        }
+        _ = try? store.recordBatch(presetId: currentPreset.id, samples: batch)
     }
 
     private func handlePasteClipboard() {

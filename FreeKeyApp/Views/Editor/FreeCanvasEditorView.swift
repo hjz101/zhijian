@@ -187,7 +187,8 @@ final class LiveTestSession {
             onSwitchLayer(layer)
         case .dismissKeyboard:
             onDismiss()
-        case .nextKeyboard, .switchPreset, .toggleOneHanded, .openSnippets, .openClipboardHistory, .openEmojiPanel, .cycleInputSchema:
+        case .nextKeyboard, .switchPreset, .toggleOneHanded, .openSnippets,
+             .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad:
             break
         case .shift:
             handleShiftTap()
@@ -236,6 +237,24 @@ final class LiveTestSession {
 
     func moveCursor(delta: Int) {
         cursorOffset = max(0, min(text.count, cursorOffset + delta))
+    }
+
+    func moveCursorVertical(steps: Int) {
+        guard steps != 0 else { return }
+        let direction: TrackpadVerticalDirection = steps < 0 ? .up : .down
+        for _ in 0..<abs(steps) {
+            let clamped = max(0, min(text.count, cursorOffset))
+            let splitIdx = text.index(text.startIndex, offsetBy: clamped)
+            let before = String(text[..<splitIdx])
+            let after = String(text[splitIdx...])
+            let offset = TrackpadLineNavigator.characterOffset(
+                direction: direction,
+                beforeCursor: before,
+                afterCursor: after
+            )
+            guard offset != 0 else { break }
+            moveCursor(delta: offset)
+        }
     }
 
     private func handleShiftTap() {
@@ -335,7 +354,8 @@ final class LiveTestSession {
     }
 }
 
-/// Complete WYSIWYG free-canvas DIY editor with top toolbar, interactive/edit canvas, and 3-tab property drawer.
+/// Complete WYSIWYG free-canvas DIY editor with top toolbar, multi-select batch align/distribute,
+/// interactive/edit canvas, heatmap visualization, and 3-tab property drawer.
 struct FreeCanvasEditorView: View {
     let store: PresetGalleryStore
 
@@ -360,6 +380,11 @@ struct FreeCanvasEditorView: View {
         VStack(spacing: 0) {
             editorTopToolbar
             Divider()
+
+            if !viewModel.isTestMode && viewModel.isMultiSelectMode {
+                multiSelectToolbar
+                Divider()
+            }
 
             if viewModel.isTestMode {
                 liveTestHeader
@@ -392,6 +417,7 @@ struct FreeCanvasEditorView: View {
                 )
             } else {
                 testSession.stop()
+                viewModel.reloadHeatmap()
             }
         }
         .onDisappear {
@@ -412,18 +438,33 @@ struct FreeCanvasEditorView: View {
         } message: {
             Text(viewModel.errorMessage ?? "")
         }
+        .alert(
+            "完成",
+            isPresented: Binding(
+                get: { viewModel.infoMessage != nil },
+                set: { presented in
+                    if !presented { viewModel.infoMessage = nil }
+                }
+            )
+        ) {
+            Button("确定", role: .cancel) {
+                viewModel.infoMessage = nil
+            }
+        } message: {
+            Text(viewModel.infoMessage ?? "")
+        }
     }
 
     // MARK: - Top Toolbar
 
     private var editorTopToolbar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Button {
                 dismiss()
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.body.weight(.semibold))
-                    .frame(width: 32, height: 32)
+                    .frame(width: 30, height: 32)
             }
             .accessibilityLabel("返回")
 
@@ -431,7 +472,7 @@ struct FreeCanvasEditorView: View {
                 viewModel.undo()
             } label: {
                 Image(systemName: "arrow.uturn.backward")
-                    .frame(width: 30, height: 32)
+                    .frame(width: 28, height: 32)
             }
             .disabled(!viewModel.canUndo || viewModel.isTestMode)
             .accessibilityLabel("撤销")
@@ -440,7 +481,7 @@ struct FreeCanvasEditorView: View {
                 viewModel.redo()
             } label: {
                 Image(systemName: "arrow.uturn.forward")
-                    .frame(width: 30, height: 32)
+                    .frame(width: 28, height: 32)
             }
             .disabled(!viewModel.canRedo || viewModel.isTestMode)
             .accessibilityLabel("重做")
@@ -450,10 +491,21 @@ struct FreeCanvasEditorView: View {
             } label: {
                 Image(systemName: viewModel.magneticSnapEnabled ? "magnet.fill" : "magnet")
                     .foregroundStyle(viewModel.magneticSnapEnabled ? Color.cyan : Color.secondary)
-                    .frame(width: 30, height: 32)
+                    .frame(width: 28, height: 32)
             }
             .disabled(viewModel.isTestMode)
             .accessibilityLabel(viewModel.magneticSnapEnabled ? "关闭磁吸" : "开启磁吸")
+
+            Button {
+                viewModel.isMultiSelectMode.toggle()
+            } label: {
+                Text("多选")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .tint(viewModel.isMultiSelectMode ? .cyan : .secondary)
+            .controlSize(.small)
+            .disabled(viewModel.isTestMode)
 
             Spacer(minLength: 4)
 
@@ -482,6 +534,54 @@ struct FreeCanvasEditorView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(Color(.systemBackground))
+    }
+
+    // MARK: - Multi-Select Align & Distribute Bar
+
+    private var multiSelectToolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Text("已选 \(viewModel.selectedKeyIDs.count) 键")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.trailing, 4)
+
+                Button("全选") { viewModel.selectAllKeysInActiveLayer() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+
+                Button("清空") { viewModel.clearMultiSelection() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(viewModel.selectedKeyIDs.isEmpty)
+
+                if viewModel.selectedKeyIDs.count >= 2 {
+                    Divider().frame(height: 16)
+
+                    Button("左对齐") { viewModel.alignSelectedKeys(.left) }
+                    Button("水平居中") { viewModel.alignSelectedKeys(.centerX) }
+                    Button("右对齐") { viewModel.alignSelectedKeys(.right) }
+                    Button("顶对齐") { viewModel.alignSelectedKeys(.top) }
+                    Button("垂直居中") { viewModel.alignSelectedKeys(.centerY) }
+                    Button("底对齐") { viewModel.alignSelectedKeys(.bottom) }
+
+                    Divider().frame(height: 16)
+
+                    Button("水平均分") { viewModel.distributeSelectedKeys(.horizontal) }
+                        .disabled(viewModel.selectedKeyIDs.count < 3)
+                    Button("垂直均分") { viewModel.distributeSelectedKeys(.vertical) }
+                        .disabled(viewModel.selectedKeyIDs.count < 3)
+                    Button("同宽") { viewModel.distributeSelectedKeys(.equalWidth) }
+                    Button("同高") { viewModel.distributeSelectedKeys(.equalHeight) }
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .font(.caption2)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+        }
+        .background(Color(.secondarySystemBackground))
     }
 
     // MARK: - Live Test Header
@@ -598,6 +698,12 @@ struct FreeCanvasEditorView: View {
                         },
                         onCursorMove: { delta in
                             testSession.moveCursor(delta: delta)
+                        },
+                        onMoveCursorVertical: { steps in
+                            testSession.moveCursorVertical(steps: steps)
+                        },
+                        onTouchSample: { keyId, dx, dy in
+                            viewModel.recordLiveTestTouchSample(keyId: keyId, dx: dx, dy: dy)
                         }
                     )
                     .frame(width: virtualWidth, height: virtualTotalHeight)
@@ -689,8 +795,8 @@ struct FreeCanvasEditorView: View {
     }
 }
 
-/// Transparent gesture layer above `keyAreaFrame` providing tap-to-select, drag-to-move,
-/// 8-handle resize, cyan alignment guides, and orange overlap outlines.
+/// Transparent gesture layer above `keyAreaFrame` providing tap-to-select, multi-select outlines,
+/// drag-to-move, 8-handle resize, cyan alignment guides, orange overlap outlines, and heatmap vectors.
 private struct CanvasEditOverlay: View {
     private static let canvasCoordinateSpace = "freekeyCanvas"
 
@@ -731,6 +837,36 @@ private struct CanvasEditOverlay: View {
                 }
             }
 
+            // Optional local touch-offset heatmap overlay (center-to-landing vector + warm dot).
+            if viewModel.showHeatmapOverlay {
+                let statsByKey = Dictionary(uniqueKeysWithValues: viewModel.activeLayerHeatmapStats.map { ($0.keyId, $0) })
+                ForEach(viewModel.currentLayerKeys) { key in
+                    if let stat = statsByKey[key.id], stat.sampleCount > 0 {
+                        let rect = denormalizedRect(key.frame)
+                        let center = CGPoint(x: rect.midX, y: rect.midY)
+                        let landing = CGPoint(
+                            x: rect.midX + CGFloat(stat.meanDxNormalized) * rect.width,
+                            y: rect.midY + CGFloat(stat.meanDyNormalized) * rect.height
+                        )
+                        Path { path in
+                            path.move(to: center)
+                            path.addLine(to: landing)
+                        }
+                        .stroke(Color.red.opacity(0.8), lineWidth: 1.8)
+                        .allowsHitTesting(false)
+
+                        Circle()
+                            .fill(Color.orange.opacity(0.85))
+                            .overlay {
+                                Circle().stroke(Color.red, lineWidth: 1)
+                            }
+                            .frame(width: 8, height: 8)
+                            .position(landing)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+
             // Overlap warning outlines (orange).
             ForEach(viewModel.currentLayerKeys.filter { viewModel.overlappingKeyIDs.contains($0.id) }) { key in
                 let rect = denormalizedRect(key.frame)
@@ -741,8 +877,24 @@ private struct CanvasEditOverlay: View {
                     .allowsHitTesting(false)
             }
 
-            // Selection box + drag body + 8 resize handles.
-            if let selected = viewModel.selectedKey {
+            // Multi-select highlights.
+            if viewModel.isMultiSelectMode {
+                ForEach(viewModel.currentLayerKeys.filter { viewModel.selectedKeyIDs.contains($0.id) }) { key in
+                    let rect = denormalizedRect(key.frame)
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.cyan.opacity(0.14))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(Color.cyan, lineWidth: 2)
+                        }
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                        .allowsHitTesting(false)
+                }
+            }
+
+            // Single-selection box + drag body + 8 resize handles.
+            if !viewModel.isMultiSelectMode, let selected = viewModel.selectedKey {
                 let rect = denormalizedRect(selected.frame)
                 let borderColor: Color = viewModel.overlappingKeyIDs.isEmpty ? .cyan : .orange
 

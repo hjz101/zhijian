@@ -44,6 +44,7 @@ public enum ToolbarItemKind: String, Codable, Hashable, Sendable, CaseIterable {
     case pasteClipboard
     case dismissKeyboard
     case nextKeyboard
+    case trackpad
 }
 
 /// Configuration for a shortcut button shown on the idle top bar.
@@ -69,7 +70,7 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
         self.action = action
     }
 
-    /// All 12 supported toolbar items (7 enabled by default, 5 disabled by default).
+    /// All 13 supported toolbar items (7 enabled by default, 6 disabled by default).
     public static let defaultItems: [ToolbarItemSpec] = [
         ToolbarItemSpec(
             kind: .switchPreset,
@@ -155,6 +156,13 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
             isEnabled: false,
             action: .nextKeyboard
         ),
+        ToolbarItemSpec(
+            kind: .trackpad,
+            title: "触控板",
+            systemImage: "hand.draw",
+            isEnabled: false,
+            action: .toggleTrackpad
+        ),
     ]
 
     /// Returns a list preserving existing toolbar items and appending any missing `ToolbarItemKind`s as disabled.
@@ -203,6 +211,7 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
     public var autoPairPunctuation: Bool
     public var enableEmojiCandidates: Bool
     public var defaultSchemaId: String?
+    public var touchHeatmapEnabled: Bool
 
     public init(
         portraitHeight: Double = 228.0,
@@ -213,7 +222,8 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
         autoHideRedundantGlobe: Bool = true,
         autoPairPunctuation: Bool = true,
         enableEmojiCandidates: Bool = true,
-        defaultSchemaId: String? = nil
+        defaultSchemaId: String? = nil,
+        touchHeatmapEnabled: Bool = false
     ) {
         self.portraitHeight = portraitHeight
         self.landscapeHeight = landscapeHeight
@@ -224,6 +234,7 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
         self.autoPairPunctuation = autoPairPunctuation
         self.enableEmojiCandidates = enableEmojiCandidates
         self.defaultSchemaId = defaultSchemaId
+        self.touchHeatmapEnabled = touchHeatmapEnabled
     }
 
     public init(from decoder: any Decoder) throws {
@@ -239,7 +250,8 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
             autoHideRedundantGlobe: try container.decodeIfPresent(Bool.self, forKey: .autoHideRedundantGlobe) ?? true,
             autoPairPunctuation: try container.decodeIfPresent(Bool.self, forKey: .autoPairPunctuation) ?? true,
             enableEmojiCandidates: try container.decodeIfPresent(Bool.self, forKey: .enableEmojiCandidates) ?? true,
-            defaultSchemaId: try container.decodeIfPresent(String.self, forKey: .defaultSchemaId)
+            defaultSchemaId: try container.decodeIfPresent(String.self, forKey: .defaultSchemaId),
+            touchHeatmapEnabled: try container.decodeIfPresent(Bool.self, forKey: .touchHeatmapEnabled) ?? false
         )
         self = raw.sanitized()
     }
@@ -255,7 +267,8 @@ public struct CanvasConfig: Codable, Hashable, Sendable {
             autoHideRedundantGlobe: autoHideRedundantGlobe,
             autoPairPunctuation: autoPairPunctuation,
             enableEmojiCandidates: enableEmojiCandidates,
-            defaultSchemaId: (cleanSchema?.isEmpty == false) ? cleanSchema : nil
+            defaultSchemaId: (cleanSchema?.isEmpty == false) ? cleanSchema : nil,
+            touchHeatmapEnabled: touchHeatmapEnabled
         )
     }
 }

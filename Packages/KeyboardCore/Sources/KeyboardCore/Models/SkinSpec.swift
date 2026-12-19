@@ -9,6 +9,53 @@ public enum BackgroundContentMode: String, Codable, Hashable, Sendable {
     case fit
 }
 
+/// Surface material rendered on keycaps using lightweight CALayer sheen/rim passes.
+public enum KeySurfaceMaterial: String, Codable, Hashable, Sendable, CaseIterable {
+    case solid
+    case frostedGlass
+    case liquidGlass
+
+    public var displayName: String {
+        switch self {
+        case .solid: return "纯色"
+        case .frostedGlass: return "磨砂玻璃"
+        case .liquidGlass: return "液态玻璃"
+        }
+    }
+}
+
+/// Native iOS system font design used for keycap typography (zero bundled binary size).
+public enum KeyFontFamily: String, Codable, Hashable, Sendable, CaseIterable {
+    case system
+    case rounded
+    case serif
+    case monospaced
+
+    public var displayName: String {
+        switch self {
+        case .system: return "系统默认"
+        case .rounded: return "圆润体"
+        case .serif: return "衬线体"
+        case .monospaced: return "等宽体"
+        }
+    }
+}
+
+/// Lightweight keycap animation played on key press/release.
+public enum KeyPressAnimation: String, Codable, Hashable, Sendable, CaseIterable {
+    case none
+    case scaleBounce
+    case glowPulse
+
+    public var displayName: String {
+        switch self {
+        case .none: return "无"
+        case .scaleBounce: return "按压回弹"
+        case .glowPulse: return "边缘微光"
+        }
+    }
+}
+
 /// Keyboard backdrop appearance.
 public enum BackgroundStyle: Codable, Hashable, Sendable {
     case solid(HexColor)
@@ -49,6 +96,8 @@ public struct KeyStyle: Codable, Hashable, Sendable {
     public var subFontSize: Double
     public var shadowEnabled: Bool
     public var opacity: Double
+    public var keyShape: KeyShape
+    public var textureAssetName: String?
 
     public init(
         fillColor: HexColor,
@@ -61,7 +110,9 @@ public struct KeyStyle: Codable, Hashable, Sendable {
         fontSize: Double = 19.0,
         subFontSize: Double = 10.0,
         shadowEnabled: Bool = true,
-        opacity: Double = 1.0
+        opacity: Double = 1.0,
+        keyShape: KeyShape = .roundedRect,
+        textureAssetName: String? = nil
     ) {
         self.fillColor = fillColor
         self.pressedFillColor = pressedFillColor
@@ -74,10 +125,33 @@ public struct KeyStyle: Codable, Hashable, Sendable {
         self.subFontSize = subFontSize
         self.shadowEnabled = shadowEnabled
         self.opacity = opacity
+        self.keyShape = keyShape
+        self.textureAssetName = textureAssetName
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.fillColor = try container.decode(HexColor.self, forKey: .fillColor)
+        self.pressedFillColor = try container.decode(HexColor.self, forKey: .pressedFillColor)
+        self.textColor = try container.decode(HexColor.self, forKey: .textColor)
+        self.subLabelColor = try container.decode(HexColor.self, forKey: .subLabelColor)
+        self.borderColor = try container.decodeIfPresent(HexColor.self, forKey: .borderColor) ?? "#00000000"
+        self.borderWidth = try container.decodeIfPresent(Double.self, forKey: .borderWidth) ?? 0.0
+        self.cornerRadius = try container.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 8.0
+        self.fontSize = try container.decodeIfPresent(Double.self, forKey: .fontSize) ?? 19.0
+        self.subFontSize = try container.decodeIfPresent(Double.self, forKey: .subFontSize) ?? 10.0
+        self.shadowEnabled = try container.decodeIfPresent(Bool.self, forKey: .shadowEnabled) ?? true
+        self.opacity = try container.decodeIfPresent(Double.self, forKey: .opacity) ?? 1.0
+        self.keyShape = try container.decodeIfPresent(KeyShape.self, forKey: .keyShape) ?? .roundedRect
+        self.textureAssetName = try container.decodeIfPresent(String.self, forKey: .textureAssetName)
     }
 
     public func sanitized() -> KeyStyle {
-        KeyStyle(
+        let safeTexture: String? = textureAssetName.flatMap { name in
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return PresetPackageCodec.isSafeAssetName(trimmed) ? trimmed : nil
+        }
+        return KeyStyle(
             fillColor: fillColor,
             pressedFillColor: pressedFillColor,
             textColor: textColor,
@@ -88,7 +162,9 @@ public struct KeyStyle: Codable, Hashable, Sendable {
             fontSize: fontSize.clamped(to: 8.0...40.0, fallback: 19.0),
             subFontSize: subFontSize.clamped(to: 6.0...24.0, fallback: 10.0),
             shadowEnabled: shadowEnabled,
-            opacity: opacity.clamped(to: 0.0...1.0, fallback: 1.0)
+            opacity: opacity.clamped(to: 0.0...1.0, fallback: 1.0),
+            keyShape: keyShape,
+            textureAssetName: safeTexture
         )
     }
 }
@@ -141,28 +217,75 @@ public struct ThemePalette: Codable, Hashable, Sendable {
     public var specialKeyStyle: KeyStyle
     public var candidateBarStyle: CandidateBarStyle
     public var showSwipeSubLabels: Bool
+    public var keySurfaceMaterial: KeySurfaceMaterial
+    public var backdropGlassEnabled: Bool
+    public var fontFamily: KeyFontFamily
+    public var pressAnimation: KeyPressAnimation
+    public var englishAccentColor: HexColor?
+    public var layerAccentColors: [LayerId: HexColor]?
 
     public init(
         background: BackgroundStyle,
         keyStyle: KeyStyle,
         specialKeyStyle: KeyStyle,
         candidateBarStyle: CandidateBarStyle,
-        showSwipeSubLabels: Bool = true
+        showSwipeSubLabels: Bool = true,
+        keySurfaceMaterial: KeySurfaceMaterial = .solid,
+        backdropGlassEnabled: Bool = false,
+        fontFamily: KeyFontFamily = .system,
+        pressAnimation: KeyPressAnimation = .none,
+        englishAccentColor: HexColor? = nil,
+        layerAccentColors: [LayerId: HexColor]? = nil
     ) {
         self.background = background
         self.keyStyle = keyStyle
         self.specialKeyStyle = specialKeyStyle
         self.candidateBarStyle = candidateBarStyle
         self.showSwipeSubLabels = showSwipeSubLabels
+        self.keySurfaceMaterial = keySurfaceMaterial
+        self.backdropGlassEnabled = backdropGlassEnabled
+        self.fontFamily = fontFamily
+        self.pressAnimation = pressAnimation
+        self.englishAccentColor = englishAccentColor
+        self.layerAccentColors = layerAccentColors
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.background = try container.decode(BackgroundStyle.self, forKey: .background)
+        self.keyStyle = try container.decode(KeyStyle.self, forKey: .keyStyle)
+        self.specialKeyStyle = try container.decode(KeyStyle.self, forKey: .specialKeyStyle)
+        self.candidateBarStyle = try container.decode(CandidateBarStyle.self, forKey: .candidateBarStyle)
+        self.showSwipeSubLabels = try container.decodeIfPresent(Bool.self, forKey: .showSwipeSubLabels) ?? true
+        self.keySurfaceMaterial = try container.decodeIfPresent(KeySurfaceMaterial.self, forKey: .keySurfaceMaterial) ?? .solid
+        self.backdropGlassEnabled = try container.decodeIfPresent(Bool.self, forKey: .backdropGlassEnabled) ?? false
+        self.fontFamily = try container.decodeIfPresent(KeyFontFamily.self, forKey: .fontFamily) ?? .system
+        self.pressAnimation = try container.decodeIfPresent(KeyPressAnimation.self, forKey: .pressAnimation) ?? .none
+        self.englishAccentColor = try container.decodeIfPresent(HexColor.self, forKey: .englishAccentColor)
+        self.layerAccentColors = try container.decodeIfPresent([LayerId: HexColor].self, forKey: .layerAccentColors)
     }
 
     public func sanitized() -> ThemePalette {
-        ThemePalette(
+        let cleanLayerAccents: [LayerId: HexColor]? = layerAccentColors.flatMap { map in
+            let filtered = map.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            return filtered.isEmpty ? nil : filtered
+        }
+        let cleanEnglishAccent: HexColor? = englishAccentColor.flatMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return ThemePalette(
             background: background.sanitized(),
             keyStyle: keyStyle.sanitized(),
             specialKeyStyle: specialKeyStyle.sanitized(),
             candidateBarStyle: candidateBarStyle.sanitized(),
-            showSwipeSubLabels: showSwipeSubLabels
+            showSwipeSubLabels: showSwipeSubLabels,
+            keySurfaceMaterial: keySurfaceMaterial,
+            backdropGlassEnabled: backdropGlassEnabled,
+            fontFamily: fontFamily,
+            pressAnimation: pressAnimation,
+            englishAccentColor: cleanEnglishAccent,
+            layerAccentColors: cleanLayerAccents
         )
     }
 }
