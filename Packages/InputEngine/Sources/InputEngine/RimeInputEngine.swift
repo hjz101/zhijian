@@ -486,6 +486,22 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
         }
     }
 
+    public func selectSchema(_ schemaId: String) -> Bool {
+        runtime.performSync {
+            guard let api, sessionId != 0, runtimeGeneration == runtime.generation else {
+                return false
+            }
+            api.pointee.clear_composition(sessionId)
+            cachedCandidates.removeAll(keepingCapacity: false)
+            let ok = api.pointee.select_schema(sessionId, schemaId)
+            if ok {
+                api.pointee.set_option(sessionId, "ascii_mode", !_isChineseActive)
+                api.pointee.set_option(sessionId, "ascii_punct", false)
+            }
+            return ok
+        }
+    }
+
     /// Exclusively compiles an external Rime source directory on the global serial runtime queue,
     /// verifies total runtime artifact size (<= 20 MB), and runs an `'a'`-key candidate probe.
     public static func compileExternalPack(

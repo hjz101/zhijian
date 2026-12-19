@@ -1,0 +1,116 @@
+__build_info:
+  rime_version: 1.18.0
+  timestamps:
+    default: 1797669528
+    default.custom: 0
+    freekey_t9.custom: 0
+    freekey_t9.schema: 1797669528
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - script_translator
+key_binder:
+  bindings:
+    - {accept: minus, send: Page_Up, when: has_menu}
+    - {accept: equal, send: Page_Down, when: has_menu}
+  import_preset: default
+menu:
+  page_size: 9
+punctuator:
+  full_shape:
+    "!": "！"
+    "\"": {pair: ["“", "”"]}
+    "'": {pair: ["‘", "’"]}
+    "(": "（"
+    ")": "）"
+    ",": "，"
+    .: "。"
+    "/": "、"
+    ":": "："
+    ";": "；"
+    "<": "《"
+    ">": "》"
+    "?": "？"
+    "[": "【"
+    "]": "】"
+    "{": "｛"
+    "}": "｝"
+  half_shape:
+    "!": "！"
+    "\"": {pair: ["“", "”"]}
+    "#": "#"
+    "%": "%"
+    "&": "&"
+    "'": {pair: ["‘", "’"]}
+    "(": "（"
+    ")": "）"
+    "*": "*"
+    "+": "+"
+    ",": "，"
+    "-": "-"
+    .: "。"
+    "/": "、"
+    ":": "："
+    ";": "；"
+    "<": "《"
+    "=": "="
+    ">": "》"
+    "?": "？"
+    "@": "@"
+    "[": "【"
+    "\\": "、"
+    "]": "】"
+    "^": "……"
+    _: "——"
+    "`": "·"
+    "{": "「"
+    "|": "｜"
+    "}": "」"
+    "~": "～"
+schema:
+  author:
+    - FreeKey
+  description: |
+    9-key T9 Pinyin sharing FreeKey MIT 65k Simplified Pinyin table.
+
+  name: "九宫格 9 键"
+  schema_id: freekey_t9
+  version: 1.2
+speller:
+  algebra:
+    - "abbrev/^([a-z]).+$/$1/"
+    - "derive/^([nl])ve$/$1ue/"
+    - "derive/^([jqxy])u/$1v/"
+    - "xlit/abcdefghijklmnopqrstuvwxyz/22233344455566677778889999/"
+  alphabet: 23456789
+  delimiter: " '"
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: ["中文", "英文"]
+  - name: ascii_punct
+    reset: 0
+    states: ["，。", ",."]
+translator:
+  dictionary: freekey_pinyin
+  enable_encoder: false
+  enable_sentence: true
+  enable_user_dict: true
+  encode_commit_history: false
+  max_phrase_length: 7
+  prism: freekey_t9

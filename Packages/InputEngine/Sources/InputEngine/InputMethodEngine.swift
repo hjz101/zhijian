@@ -53,9 +53,13 @@ public protocol InputMethodEngine: AnyObject {
     func fetchCandidatesPage(page: Int, pageSize: Int) -> (items: [CandidateItem], hasMore: Bool)
     func clearComposition()
     func releaseTransientMemory()
+    func selectSchema(_ schemaId: String) -> Bool
 }
 
 public extension InputMethodEngine {
+    func selectSchema(_ schemaId: String) -> Bool {
+        false
+    }
     func fetchCandidatesPage(page: Int, pageSize: Int) -> (items: [CandidateItem], hasMore: Bool) {
         let items = fetchCandidates(page: page, pageSize: pageSize)
         guard page >= 0, pageSize > 0, items.count == pageSize else {

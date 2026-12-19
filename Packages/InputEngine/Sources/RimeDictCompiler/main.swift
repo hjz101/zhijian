@@ -119,6 +119,12 @@ private func compile() throws {
         "freekey_pinyin.schema.yaml",
         "freekey_pinyin.table.bin",
         "freekey_pinyin.prism.bin",
+        "freekey_xiaohe.schema.yaml",
+        "freekey_xiaohe.prism.bin",
+        "freekey_ziranma.schema.yaml",
+        "freekey_ziranma.prism.bin",
+        "freekey_t9.schema.yaml",
+        "freekey_t9.prism.bin",
     ]
 
     // Verify all artifacts and total disk budget before touching --out.

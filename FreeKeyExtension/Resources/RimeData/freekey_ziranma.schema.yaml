@@ -1,0 +1,142 @@
+__build_info:
+  rime_version: 1.18.0
+  timestamps:
+    default: 1797669528
+    default.custom: 0
+    freekey_ziranma.custom: 0
+    freekey_ziranma.schema: 1797669528
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - script_translator
+key_binder:
+  bindings:
+    - {accept: minus, send: Page_Up, when: has_menu}
+    - {accept: equal, send: Page_Down, when: has_menu}
+  import_preset: default
+menu:
+  page_size: 9
+punctuator:
+  full_shape:
+    "!": "！"
+    "\"": {pair: ["“", "”"]}
+    "'": {pair: ["‘", "’"]}
+    "(": "（"
+    ")": "）"
+    ",": "，"
+    .: "。"
+    "/": "、"
+    ":": "："
+    ";": "；"
+    "<": "《"
+    ">": "》"
+    "?": "？"
+    "[": "【"
+    "]": "】"
+    "{": "｛"
+    "}": "｝"
+  half_shape:
+    "!": "！"
+    "\"": {pair: ["“", "”"]}
+    "#": "#"
+    "%": "%"
+    "&": "&"
+    "'": {pair: ["‘", "’"]}
+    "(": "（"
+    ")": "）"
+    "*": "*"
+    "+": "+"
+    ",": "，"
+    "-": "-"
+    .: "。"
+    "/": "、"
+    ":": "："
+    ";": "；"
+    "<": "《"
+    "=": "="
+    ">": "》"
+    "?": "？"
+    "@": "@"
+    "[": "【"
+    "\\": "、"
+    "]": "】"
+    "^": "……"
+    _: "——"
+    "`": "·"
+    "{": "「"
+    "|": "｜"
+    "}": "」"
+    "~": "～"
+schema:
+  author:
+    - FreeKey
+  description: |
+    Ziranma Shuangpin sharing FreeKey MIT 65k Simplified Pinyin table.
+
+  name: "自然码双拼"
+  schema_id: freekey_ziranma
+  version: 1.2
+speller:
+  algebra:
+    - "erase/^xx$/"
+    - "derive/^([jqxy])u$/$1v/"
+    - "derive/^([aoe])([ioun])$/$1$1$2/"
+    - "xform/^([aoe])(ng)?$/$1$1$2/"
+    - "xform/iu$/Q/"
+    - "xform/[iu]a$/W/"
+    - "xform/[uv]an$/R/"
+    - "xform/[uv]e$/T/"
+    - "xform/ing$|uai$/Y/"
+    - "xform/^sh/U/"
+    - "xform/^ch/I/"
+    - "xform/^zh/V/"
+    - "xform/uo$/O/"
+    - "xform/[uv]n$/P/"
+    - "xform/i?ong$/S/"
+    - "xform/[iu]ang$/D/"
+    - "xform/(.)en$/$1F/"
+    - "xform/(.)eng$/$1G/"
+    - "xform/(.)ang$/$1H/"
+    - "xform/(.)an$/$1J/"
+    - "xform/(.)ao$/$1K/"
+    - "xform/(.)ai$/$1L/"
+    - "xform/(.)ei$/$1Z/"
+    - "xform/ie$/X/"
+    - "xform/iao$/C/"
+    - "xform/ui$/V/"
+    - "xform/(.)ou$/$1B/"
+    - "xform/in$/N/"
+    - "xform/ian$/M/"
+    - "xlit/QWRTYUIOPSDFGHJKLZXCVBNM/qwrtyuiopsdfghjklzxcvbnm/"
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: ["中文", "英文"]
+  - name: ascii_punct
+    reset: 0
+    states: ["，。", ",."]
+translator:
+  dictionary: freekey_pinyin
+  enable_encoder: false
+  enable_sentence: true
+  enable_user_dict: true
+  encode_commit_history: false
+  max_phrase_length: 7
+  prism: freekey_ziranma

@@ -85,10 +85,13 @@ TOP_PHRASE_BOOST: dict[str, int] = {
 
 DEFAULT_YAML = """\
 # FreeKey default Rime configuration (no Lua / OpenCC)
-config_version: "1.0"
+config_version: "1.2"
 
 schema_list:
   - schema: freekey_pinyin
+  - schema: freekey_xiaohe
+  - schema: freekey_ziranma
+  - schema: freekey_t9
 
 menu:
   page_size: 9
@@ -238,6 +241,298 @@ recognizer:
   patterns:
     email: "^[A-Za-z][-_.0-9A-Za-z]*@.*$"
     url: "^(www[.]|https?:|ftp[.:]|mailto:|file:).*$"
+"""
+
+PUNCTUATOR_BLOCK = """\
+punctuator:
+  half_shape:
+    ",": "，"
+    ".": "。"
+    "<": "《"
+    ">": "》"
+    "/": "、"
+    "?": "？"
+    ";": "；"
+    ":": "："
+    "'": { pair: [ "‘", "’" ] }
+    '"': { pair: [ "“", "”" ] }
+    "\\\\": "、"
+    "|": "｜"
+    "`": "·"
+    "~": "～"
+    "!": "！"
+    "@": "@"
+    "#": "#"
+    "%": "%"
+    "^": "……"
+    "&": "&"
+    "*": "*"
+    "(": "（"
+    ")": "）"
+    "-": "-"
+    "_": "——"
+    "+": "+"
+    "=": "="
+    "[": "【"
+    "]": "】"
+    "{": "「"
+    "}": "」"
+  full_shape:
+    ",": "，"
+    ".": "。"
+    "<": "《"
+    ">": "》"
+    "/": "、"
+    "?": "？"
+    ";": "；"
+    ":": "："
+    "'": { pair: [ "‘", "’" ] }
+    '"': { pair: [ "“", "”" ] }
+    "!": "！"
+    "(": "（"
+    ")": "）"
+    "[": "【"
+    "]": "】"
+    "{": "｛"
+    "}": "｝"
+"""
+
+XIAOHE_SCHEMA_YAML = f"""\
+# FreeKey Xiaohe Shuangpin schema (shares freekey_pinyin.table.bin)
+schema:
+  schema_id: freekey_xiaohe
+  name: 小鹤双拼
+  version: "1.2"
+  author:
+    - FreeKey
+  description: |
+    Xiaohe Shuangpin sharing FreeKey MIT 65k Simplified Pinyin table.
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [中文, 英文]
+  - name: ascii_punct
+    reset: 0
+    states: [，。, ",."]
+
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - script_translator
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+  algebra:
+    - erase/^xx$/
+    - derive/^([jqxy])u$/$1v/
+    - derive/^([aoe])([ioun])$/$1$1$2/
+    - xform/^([aoe])(ng)?$/$1$1$2/
+    - xform/iu$/Q/
+    - xform/(.)ei$/$1W/
+    - xform/uan$/R/
+    - xform/[uv]e$/T/
+    - xform/un$/Y/
+    - xform/^sh/U/
+    - xform/^ch/I/
+    - xform/^zh/V/
+    - xform/uo$/O/
+    - xform/ie$/P/
+    - xform/i?ong$/S/
+    - xform/ing$|uai$/K/
+    - xform/(.)ai$/$1D/
+    - xform/(.)en$/$1F/
+    - xform/(.)eng$/$1G/
+    - xform/[iu]ang$/L/
+    - xform/(.)ang$/$1H/
+    - xform/ian$/M/
+    - xform/(.)an$/$1J/
+    - xform/(.)ou$/$1Z/
+    - xform/[iu]a$/X/
+    - xform/iao$/N/
+    - xform/(.)ao$/$1C/
+    - xform/ui$/V/
+    - xform/in$/B/
+    - xlit/QWRTYUIOPSDFGHJKLZXCVBNM/qwrtyuiopsdfghjklzxcvbnm/
+
+translator:
+  dictionary: freekey_pinyin
+  prism: freekey_xiaohe
+  enable_user_dict: true
+  enable_sentence: true
+  enable_encoder: false
+  encode_commit_history: false
+  max_phrase_length: 7
+
+{PUNCTUATOR_BLOCK}
+key_binder:
+  import_preset: default
+"""
+
+ZIRANMA_SCHEMA_YAML = f"""\
+# FreeKey Ziranma Shuangpin schema (shares freekey_pinyin.table.bin)
+schema:
+  schema_id: freekey_ziranma
+  name: 自然码双拼
+  version: "1.2"
+  author:
+    - FreeKey
+  description: |
+    Ziranma Shuangpin sharing FreeKey MIT 65k Simplified Pinyin table.
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [中文, 英文]
+  - name: ascii_punct
+    reset: 0
+    states: [，。, ",."]
+
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - script_translator
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+  algebra:
+    - erase/^xx$/
+    - derive/^([jqxy])u$/$1v/
+    - derive/^([aoe])([ioun])$/$1$1$2/
+    - xform/^([aoe])(ng)?$/$1$1$2/
+    - xform/iu$/Q/
+    - xform/[iu]a$/W/
+    - xform/[uv]an$/R/
+    - xform/[uv]e$/T/
+    - xform/ing$|uai$/Y/
+    - xform/^sh/U/
+    - xform/^ch/I/
+    - xform/^zh/V/
+    - xform/uo$/O/
+    - xform/[uv]n$/P/
+    - xform/i?ong$/S/
+    - xform/[iu]ang$/D/
+    - xform/(.)en$/$1F/
+    - xform/(.)eng$/$1G/
+    - xform/(.)ang$/$1H/
+    - xform/(.)an$/$1J/
+    - xform/(.)ao$/$1K/
+    - xform/(.)ai$/$1L/
+    - xform/(.)ei$/$1Z/
+    - xform/ie$/X/
+    - xform/iao$/C/
+    - xform/ui$/V/
+    - xform/(.)ou$/$1B/
+    - xform/in$/N/
+    - xform/ian$/M/
+    - xlit/QWRTYUIOPSDFGHJKLZXCVBNM/qwrtyuiopsdfghjklzxcvbnm/
+
+translator:
+  dictionary: freekey_pinyin
+  prism: freekey_ziranma
+  enable_user_dict: true
+  enable_sentence: true
+  enable_encoder: false
+  encode_commit_history: false
+  max_phrase_length: 7
+
+{PUNCTUATOR_BLOCK}
+key_binder:
+  import_preset: default
+"""
+
+T9_SCHEMA_YAML = f"""\
+# FreeKey T9 9-Key Pinyin schema (shares freekey_pinyin.table.bin)
+schema:
+  schema_id: freekey_t9
+  name: 九宫格 9 键
+  version: "1.2"
+  author:
+    - FreeKey
+  description: |
+    9-key T9 Pinyin sharing FreeKey MIT 65k Simplified Pinyin table.
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [中文, 英文]
+  - name: ascii_punct
+    reset: 0
+    states: [，。, ",."]
+
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - script_translator
+
+speller:
+  alphabet: "23456789"
+  delimiter: " '"
+  algebra:
+    - abbrev/^([a-z]).+$/$1/
+    - derive/^([nl])ve$/$1ue/
+    - derive/^([jqxy])u/$1v/
+    - xlit/abcdefghijklmnopqrstuvwxyz/22233344455566677778889999/
+
+translator:
+  dictionary: freekey_pinyin
+  prism: freekey_t9
+  enable_user_dict: true
+  enable_sentence: true
+  enable_encoder: false
+  encode_commit_history: false
+  max_phrase_length: 7
+
+{PUNCTUATOR_BLOCK}
+key_binder:
+  import_preset: default
 """
 
 
@@ -513,6 +808,9 @@ def main() -> int:
 
     (out_dir / "default.yaml").write_text(DEFAULT_YAML, encoding="utf-8")
     (out_dir / "freekey_pinyin.schema.yaml").write_text(SCHEMA_YAML, encoding="utf-8")
+    (out_dir / "freekey_xiaohe.schema.yaml").write_text(XIAOHE_SCHEMA_YAML, encoding="utf-8")
+    (out_dir / "freekey_ziranma.schema.yaml").write_text(ZIRANMA_SCHEMA_YAML, encoding="utf-8")
+    (out_dir / "freekey_t9.schema.yaml").write_text(T9_SCHEMA_YAML, encoding="utf-8")
     write_dict_yaml(out_dir / "freekey_pinyin.dict.yaml", chars, phrases)
 
     print(

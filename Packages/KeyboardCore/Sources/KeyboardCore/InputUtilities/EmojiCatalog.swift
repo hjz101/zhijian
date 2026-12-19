@@ -88,7 +88,7 @@ public enum EmojiCatalog {
         EmojiEntry("😈", ["emo", "huaixiao"]),
         EmojiEntry("👻", ["gui", "youling"]),
         EmojiEntry("💀", ["kulou", "si"]),
-        EmojiEntry("💩", ["dabian", "shi"]),
+        EmojiEntry("💩", ["dabian", "bianbian", "baba"]),
         EmojiEntry("🤡", ["xiaochou"]),
         EmojiEntry("🤖", ["jiqiren", "ai"]),
         // 手势与人物
