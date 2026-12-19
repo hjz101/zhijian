@@ -120,7 +120,7 @@ public enum RimePackImporter {
                 continue
             }
 
-            if Int64(entry.uncompressedSize) > maxUnzippedBytes {
+            if entry.uncompressedSize > UInt64(maxUnzippedBytes) {
                 throw RimePackImportError.archiveTooLarge
             }
 
@@ -137,7 +137,7 @@ public enum RimePackImporter {
 
             try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             var fileData = Data()
-            fileData.reserveCapacity(min(Int(entry.uncompressedSize), 1024 * 1024))
+            fileData.reserveCapacity(Int(min(entry.uncompressedSize, UInt64(1024 * 1024))))
             do {
                 _ = try archive.extract(entry, skipCRC32: false) { chunk in
                     totalExtractedBytes += Int64(chunk.count)
@@ -187,12 +187,13 @@ public enum RimePackImporter {
 
         if !schemaFiles.isEmpty {
             let availableIds: [String: URL] = Dictionary(
-                uniqueKeysWithValues: schemaFiles.map { file in
+                schemaFiles.map { file in
                     let stem = String(file.lastPathComponent.dropLast(".schema.yaml".count))
                     let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
                     let parsedId = extractYamlField("schema_id", from: text) ?? stem
                     return (parsedId, file)
-                }
+                },
+                uniquingKeysWith: { first, _ in first }
             )
 
             // Prefer the first schema declared in default.yaml if present.
@@ -259,21 +260,80 @@ public enum RimePackImporter {
 
         // Neutralize desktop comma/period paging bindings so mobile punctuation keys commit cleanly.
         let customPatchURL = root.appendingPathComponent("default.custom.yaml")
-        let mobileBindingsPatch = """
-        patch:
-          "menu/page_size": 9
-          "key_binder/bindings":
-            - { when: has_menu, accept: minus, send: Page_Up }
-            - { when: has_menu, accept: equal, send: Page_Down }
-        """
+        let mobileBindingsLines = [
+            "  \"key_binder/bindings\":",
+            "    - { when: has_menu, accept: minus, send: Page_Up }",
+            "    - { when: has_menu, accept: equal, send: Page_Down }",
+        ]
         if fm.fileExists(atPath: customPatchURL.path),
            let existing = try? String(contentsOf: customPatchURL, encoding: .utf8),
-           existing.contains("patch:") {
-            let appended = existing + "\n  \"key_binder/bindings\":\n    - { when: has_menu, accept: minus, send: Page_Up }\n    - { when: has_menu, accept: equal, send: Page_Down }\n"
-            try Data(appended.utf8).write(to: customPatchURL, options: .atomic)
+           let patched = patchExistingDefaultCustomYaml(existing, inserting: mobileBindingsLines) {
+            try Data(patched.utf8).write(to: customPatchURL, options: .atomic)
         } else {
+            let mobileBindingsPatch = """
+            patch:
+              "menu/page_size": 9
+              "key_binder/bindings":
+                - { when: has_menu, accept: minus, send: Page_Up }
+                - { when: has_menu, accept: equal, send: Page_Down }
+            """
             try Data(mobileBindingsPatch.utf8).write(to: customPatchURL, options: .atomic)
         }
+    }
+
+    /// Inserts mobile-safe `key_binder/bindings` directly under a top-level `patch:` block,
+    /// stripping any prior `key_binder/bindings` override without disturbing trailing top-level sections (e.g. `customization:`).
+    private static func patchExistingDefaultCustomYaml(_ existing: String, inserting bindingLines: [String]) -> String? {
+        let rawLines = existing.components(separatedBy: .newlines)
+        guard let patchIndex = rawLines.firstIndex(where: { line in
+            !line.hasPrefix(" ") && !line.hasPrefix("\t")
+                && line.trimmingCharacters(in: .whitespaces) == "patch:"
+        }) else {
+            return nil
+        }
+
+        // Find the exclusive end of the top-level `patch:` section.
+        var patchEnd = rawLines.count
+        for idx in (patchIndex + 1)..<rawLines.count {
+            let line = rawLines[idx]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            if !line.hasPrefix(" ") && !line.hasPrefix("\t") {
+                patchEnd = idx
+                break
+            }
+        }
+
+        var filteredPatchBody: [String] = []
+        var skippingKeyIndent: Int?
+        for idx in (patchIndex + 1)..<patchEnd {
+            let line = rawLines[idx]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let indent = line.prefix(while: { $0 == " " || $0 == "\t" }).count
+
+            if let skipIndent = skippingKeyIndent {
+                if trimmed.isEmpty || trimmed.hasPrefix("#") || indent > skipIndent {
+                    continue
+                }
+                skippingKeyIndent = nil
+            }
+
+            let unquotedPrefix = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            if unquotedPrefix.hasPrefix("key_binder/bindings") {
+                skippingKeyIndent = indent
+                continue
+            }
+            filteredPatchBody.append(line)
+        }
+
+        var output: [String] = []
+        output.append(contentsOf: rawLines[0...patchIndex])
+        output.append(contentsOf: bindingLines)
+        output.append(contentsOf: filteredPatchBody)
+        if patchEnd < rawLines.count {
+            output.append(contentsOf: rawLines[patchEnd..<rawLines.count])
+        }
+        return output.joined(separator: "\n") + "\n"
     }
 
     private static func writeWrapperSchema(dictName: String, into dir: URL) throws {

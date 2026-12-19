@@ -259,10 +259,34 @@ final class ExtensionIntegrationTests: XCTestCase {
         XCTAssertFalse(keyboardView.clipboardOverlay.isHidden)
         XCTAssertTrue(keyboardView.snippetOverlay.isHidden)
         XCTAssertTrue(keyboardView.presetSwitcherOverlay.isHidden)
+        XCTAssertEqual(
+            keyboardView.clipboardOverlay.frame.minY,
+            keyboardView.topBarView.frame.maxY,
+            accuracy: 0.5,
+            "Overlays must sit below topBarView so transient banners remain visible"
+        )
         XCTAssertTrue(keyboardView.clipboardOverlay.scrollView.topEdgeEffect.isHidden)
         XCTAssertTrue(keyboardView.clipboardOverlay.scrollView.bottomEdgeEffect.isHidden)
         XCTAssertTrue(keyboardView.clipboardOverlay.scrollView.leftEdgeEffect.isHidden)
         XCTAssertTrue(keyboardView.clipboardOverlay.scrollView.rightEdgeEffect.isHidden)
+
+        // All UIScrollViews inside topBarView (both candidate strip and scrollable toolbar) must hide scroll edge effects.
+        var presetWithManyTools = StarterTemplates.standard26Key()
+        presetWithManyTools.canvas.toolbarItems = ToolbarItemSpec.defaultItems.map { item in
+            var copy = item
+            copy.isEnabled = true
+            return copy
+        }
+        keyboardView.preset = presetWithManyTools
+        keyboardView.layoutIfNeeded()
+        let topBarScrollViews = keyboardView.topBarView.subviews.compactMap { $0 as? UIScrollView }
+        XCTAssertGreaterThanOrEqual(topBarScrollViews.count, 2, "Expected both toolbarScrollView and candidateScrollView")
+        for sv in topBarScrollViews {
+            XCTAssertTrue(sv.topEdgeEffect.isHidden)
+            XCTAssertTrue(sv.bottomEdgeEffect.isHidden)
+            XCTAssertTrue(sv.leftEdgeEffect.isHidden)
+            XCTAssertTrue(sv.rightEdgeEffect.isHidden)
+        }
     }
 
     func testPrivacyManifestsDeclareSystemBootTimeReason35F9() throws {

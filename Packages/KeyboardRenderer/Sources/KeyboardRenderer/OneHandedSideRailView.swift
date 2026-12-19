@@ -9,7 +9,6 @@ public final class OneHandedSideRailView: UIView {
     public var onExpand: (() -> Void)?
     public var onFlipSide: (() -> Void)?
 
-    private let stackView = UIStackView()
     private let expandButton = UIButton(type: .system)
     private let flipButton = UIButton(type: .system)
 
@@ -46,12 +45,6 @@ public final class OneHandedSideRailView: UIView {
     }
 
     private func setupSubviews() {
-        stackView.axis = .vertical
-        stackView.alignment = .center
-        stackView.distribution = .equalSpacing
-        stackView.spacing = 16
-        addSubview(stackView)
-
         expandButton.accessibilityLabel = "恢复全宽键盘"
         expandButton.addAction(UIAction { [weak self] _ in
             self?.onExpand?()
@@ -61,19 +54,19 @@ public final class OneHandedSideRailView: UIView {
             self?.onFlipSide?()
         }, for: .touchUpInside)
 
-        stackView.addArrangedSubview(expandButton)
-        stackView.addArrangedSubview(flipButton)
+        addSubview(expandButton)
+        addSubview(flipButton)
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
         let btnSize = min(44, max(32, bounds.width - 12))
-        let totalH = btnSize * 2 + 16
-        let y = max(8, (bounds.height - totalH) * 0.5)
+        let spacing: CGFloat = 16
+        let totalH = btnSize * 2 + spacing
+        let startY = max(8, (bounds.height - totalH) * 0.5)
         let x = max(0, (bounds.width - btnSize) * 0.5)
-        stackView.frame = CGRect(x: x, y: y, width: btnSize, height: totalH)
-        expandButton.frame = CGRect(x: 0, y: 0, width: btnSize, height: btnSize)
-        flipButton.frame = CGRect(x: 0, y: btnSize + 16, width: btnSize, height: btnSize)
+        expandButton.frame = CGRect(x: x, y: startY, width: btnSize, height: btnSize)
+        flipButton.frame = CGRect(x: x, y: startY + btnSize + spacing, width: btnSize, height: btnSize)
     }
 }
 #endif

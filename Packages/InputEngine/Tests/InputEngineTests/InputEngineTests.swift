@@ -367,4 +367,55 @@ final class InputEngineTests: XCTestCase {
         )
         engine.clearComposition()
     }
+
+    func testStaleEngineDeinitAfterSharedDataDirHotSwitchDoesNotFinalizeNewRuntime() async throws {
+        let fm = FileManager.default
+        let sharedA = try makeTempDir(prefix: "freekey-hotswitch-a")
+        let sharedB = try makeTempDir(prefix: "freekey-hotswitch-b")
+        let userDir = try makeTempDir(prefix: "freekey-hotswitch-user")
+        defer {
+            try? fm.removeItem(at: sharedA)
+            try? fm.removeItem(at: sharedB)
+            try? fm.removeItem(at: userDir)
+        }
+        for item in try fm.contentsOfDirectory(at: Self.repoRimeDataURL, includingPropertiesForKeys: nil) {
+            try fm.copyItem(at: item, to: sharedA.appendingPathComponent(item.lastPathComponent))
+            try fm.copyItem(at: item, to: sharedB.appendingPathComponent(item.lastPathComponent))
+        }
+
+        var engineA: RimeInputEngine? = RimeInputEngine(
+            configuration: RimeEngineConfiguration(
+                sharedDataDir: sharedA,
+                userDataDir: userDir,
+                schemaId: "freekey_pinyin",
+                isEphemeral: true
+            )
+        )
+        try await engineA?.prepareIfNeeded()
+
+        // Hot-switch to a distinct sharedDataDir while engineA is still retained (e.g., cancelled Task).
+        let engineB = RimeInputEngine(
+            configuration: RimeEngineConfiguration(
+                sharedDataDir: sharedB,
+                userDataDir: userDir,
+                schemaId: "freekey_pinyin",
+                isEphemeral: true
+            )
+        )
+        try await engineB.prepareIfNeeded()
+
+        // Dropping stale engineA must NOT destroy engineB's session or finalize its live runtime.
+        engineA = nil
+
+        var output = EngineOutput()
+        for ch in "nihao" {
+            output = engineB.processKey(.ascii(ch))
+        }
+        XCTAssertEqual(
+            output.candidates.first?.text,
+            "你好",
+            "Expected engineB to remain functional after stale engineA deinit, got: \(output.candidates.map(\.text))"
+        )
+        XCTAssertEqual(engineB.selectCandidate(at: 0).committedText, "你好")
+    }
 }

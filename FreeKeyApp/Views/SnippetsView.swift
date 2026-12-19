@@ -105,6 +105,11 @@ struct SnippetsView: View {
                 viewModel.update(updated)
             }
         }
+        .onChange(of: viewModel.categories) { _, newCategories in
+            if let selected = selectedCategory, !newCategories.contains(selected) {
+                selectedCategory = nil
+            }
+        }
         .alert(
             "提示",
             isPresented: Binding(

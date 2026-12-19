@@ -37,6 +37,7 @@ private final class RimeRuntime: @unchecked Sendable {
     private var setupCompleted = false
     private var isInitialized = false
     private var refCount = 0
+    private(set) var generation: UInt64 = 1
     private var ownedCStrings: [UnsafeMutablePointer<CChar>] = []
     private var activeApi: UnsafeMutablePointer<RimeApi>?
     private var mountedSharedDataDir: URL?
@@ -58,7 +59,7 @@ private final class RimeRuntime: @unchecked Sendable {
         sharedDataDir: URL,
         userDataDir: URL,
         userDataDirIsOwned: Bool
-    ) throws -> (api: UnsafeMutablePointer<RimeApi>, mountedUserDataDir: URL) {
+    ) throws -> (api: UnsafeMutablePointer<RimeApi>, mountedUserDataDir: URL, generation: UInt64) {
         guard let api = rime_get_api() else {
             throw RimeEngineError.apiUnavailable
         }
@@ -68,7 +69,7 @@ private final class RimeRuntime: @unchecked Sendable {
                 // shortcut: librime has a single process-global user_data_dir; concurrent
                 // engines using the same shared_data_dir share the initialized directory.
                 refCount += 1
-                return (api, mounted)
+                return (api, mounted, generation)
             }
             // Different sharedDataDir requested (e.g. switching between bundled and external Rime pack):
             // tear down the previous global runtime cleanly before mounting the new pack.
@@ -126,11 +127,13 @@ private final class RimeRuntime: @unchecked Sendable {
         mountedUserDataDirIsOwned = userDataDirIsOwned
         isInitialized = true
         refCount = 1
-        return (api, userDataDir)
+        return (api, userDataDir, generation)
     }
 
-    func release(sessionId: RimeSessionId, ownsRuntimeRef: Bool) {
-        if let api = activeApi, isInitialized, sessionId != 0 {
+    func release(sessionId: RimeSessionId, ownsRuntimeRef: Bool, generation engineGeneration: UInt64) {
+        // Ignore stale engine releases from an earlier finalized runtime generation.
+        guard engineGeneration == generation, isInitialized else { return }
+        if let api = activeApi, sessionId != 0 {
             _ = api.pointee.destroy_session(sessionId)
         }
         guard ownsRuntimeRef else { return }
@@ -141,6 +144,7 @@ private final class RimeRuntime: @unchecked Sendable {
     }
 
     func forceFinalizeLocked() {
+        generation &+= 1
         guard isInitialized, let api = activeApi else {
             releaseCStrings()
             return
@@ -370,6 +374,7 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
     private var sessionId: RimeSessionId = 0
     private var api: UnsafeMutablePointer<RimeApi>?
     private var ownsRuntimeRef = false
+    private var runtimeGeneration: UInt64 = 0
     private var _activeUserDataDir: URL?
     private var _isChineseActive = true
     private var cachedCandidates: [CandidateItem] = []
@@ -384,7 +389,7 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
         set {
             runtime.performSync {
                 _isChineseActive = newValue
-                if let api, sessionId != 0 {
+                if let api, sessionId != 0, runtimeGeneration == runtime.generation {
                     api.pointee.set_option(sessionId, "ascii_mode", !newValue)
                 }
             }
@@ -398,8 +403,9 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
     deinit {
         let sid = sessionId
         let shouldReleaseRef = ownsRuntimeRef
+        let gen = runtimeGeneration
         runtime.performSync {
-            runtime.release(sessionId: sid, ownsRuntimeRef: shouldReleaseRef)
+            runtime.release(sessionId: sid, ownsRuntimeRef: shouldReleaseRef, generation: gen)
         }
     }
 
@@ -422,7 +428,7 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
 
     public func processKey(_ key: EngineKeyInput) -> EngineOutput {
         runtime.performSync {
-            guard let api, sessionId != 0 else {
+            guard let api, sessionId != 0, runtimeGeneration == runtime.generation else {
                 return EngineOutput()
             }
             let keycode = Self.rimeKeycode(for: key)
@@ -436,7 +442,7 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
 
     public func selectCandidate(at index: Int) -> EngineOutput {
         runtime.performSync {
-            guard let api, sessionId != 0, index >= 0 else {
+            guard let api, sessionId != 0, runtimeGeneration == runtime.generation, index >= 0 else {
                 return EngineOutput()
             }
             _ = api.pointee.select_candidate(sessionId, index)
@@ -450,7 +456,7 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
 
     public func fetchCandidatesPage(page: Int, pageSize: Int) -> (items: [CandidateItem], hasMore: Bool) {
         runtime.performSync {
-            guard let api, sessionId != 0, page >= 0, pageSize > 0 else {
+            guard let api, sessionId != 0, runtimeGeneration == runtime.generation, page >= 0, pageSize > 0 else {
                 return ([], false)
             }
             let (start, overflow) = page.multipliedReportingOverflow(by: pageSize)
@@ -465,7 +471,7 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
 
     public func clearComposition() {
         runtime.performSync {
-            guard let api, sessionId != 0 else { return }
+            guard let api, sessionId != 0, runtimeGeneration == runtime.generation else { return }
             api.pointee.clear_composition(sessionId)
             cachedCandidates.removeAll(keepingCapacity: false)
         }
@@ -474,7 +480,9 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
     public func releaseTransientMemory() {
         runtime.performSync {
             cachedCandidates.removeAll(keepingCapacity: false)
-            api?.pointee.cleanup_stale_sessions()
+            if runtimeGeneration == runtime.generation {
+                api?.pointee.cleanup_stale_sessions()
+            }
         }
     }
 
@@ -498,12 +506,12 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
     // MARK: - Serial-queue helpers
 
     private func prepareLocked() throws {
-        if sessionId != 0, api != nil {
+        if sessionId != 0, api != nil, runtimeGeneration == runtime.generation {
             return
         }
 
         let resolved = resolveUserDataDirLocked()
-        let acquired: (api: UnsafeMutablePointer<RimeApi>, mountedUserDataDir: URL)
+        let acquired: (api: UnsafeMutablePointer<RimeApi>, mountedUserDataDir: URL, generation: UInt64)
         do {
             acquired = try runtime.acquire(
                 sharedDataDir: configuration.sharedDataDir,
@@ -518,16 +526,19 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
         }
         let acquiredApi = acquired.api
         let mountedDir = acquired.mountedUserDataDir
+        let acquiredGen = acquired.generation
         // Clean up the unused temp directory if another engine already owned the global runtime.
         if resolved.owned && (mountedDir.standardizedFileURL != resolved.url.standardizedFileURL) {
             try? FileManager.default.removeItem(at: resolved.url)
         }
         ownsRuntimeRef = true
+        runtimeGeneration = acquiredGen
 
         let sid = acquiredApi.pointee.create_session()
         guard sid != 0 else {
-            runtime.release(sessionId: 0, ownsRuntimeRef: true)
+            runtime.release(sessionId: 0, ownsRuntimeRef: true, generation: acquiredGen)
             ownsRuntimeRef = false
+            runtimeGeneration = 0
             throw RimeEngineError.sessionCreationFailed
         }
 

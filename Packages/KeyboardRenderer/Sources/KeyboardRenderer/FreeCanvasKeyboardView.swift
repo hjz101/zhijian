@@ -172,13 +172,17 @@ public final class FreeCanvasKeyboardView: UIView {
 
     public var snippets: [SnippetItem] = [] {
         didSet {
-            snippetOverlay.configure(snippets: snippets, isDarkAppearance: isDarkAppearance)
+            if !snippetOverlay.isHidden {
+                snippetOverlay.configure(snippets: snippets, isDarkAppearance: isDarkAppearance)
+            }
         }
     }
 
     public var clipboardEntries: [ClipboardEntry] = [] {
         didSet {
-            clipboardOverlay.configure(entries: clipboardEntries, isDarkAppearance: isDarkAppearance)
+            if !clipboardOverlay.isHidden {
+                clipboardOverlay.configure(entries: clipboardEntries, isDarkAppearance: isDarkAppearance)
+            }
         }
     }
 
@@ -196,11 +200,13 @@ public final class FreeCanvasKeyboardView: UIView {
 
     public var availablePresets: [PresetSummary] {
         didSet {
-            presetSwitcherOverlay.configure(
-                presets: availablePresets,
-                activePresetID: preset.id,
-                isDarkAppearance: isDarkAppearance
-            )
+            if !presetSwitcherOverlay.isHidden {
+                presetSwitcherOverlay.configure(
+                    presets: availablePresets,
+                    activePresetID: preset.id,
+                    isDarkAppearance: isDarkAppearance
+                )
+            }
         }
     }
 
@@ -380,13 +386,19 @@ public final class FreeCanvasKeyboardView: UIView {
             oneHandedSideRail.isHidden = true
         }
 
+        let overlayFrame = CGRect(
+            x: 0,
+            y: topHeight,
+            width: bounds.width,
+            height: max(0, bounds.height - topHeight)
+        )
         backgroundGradientLayer.frame = bounds
         backgroundImageView.frame = bounds
         backgroundDimView.frame = bounds
         canvasContainerView.frame = keyAreaFrame
-        presetSwitcherOverlay.frame = bounds
-        snippetOverlay.frame = bounds
-        clipboardOverlay.frame = bounds
+        presetSwitcherOverlay.frame = overlayFrame
+        snippetOverlay.frame = overlayFrame
+        clipboardOverlay.frame = overlayFrame
 
         syncBackground(force: false)
         updateKeyLayers()
@@ -845,6 +857,8 @@ public final class FreeCanvasKeyboardView: UIView {
     }
 
     private func emitKeyAction(_ action: KeyAction) {
+        // Notify host controller first so overlay data sources refresh before presenting.
+        onKeyAction?(action)
         switch action {
         case .switchPreset:
             togglePresetSwitcher()
@@ -863,7 +877,6 @@ public final class FreeCanvasKeyboardView: UIView {
         default:
             break
         }
-        onKeyAction?(action)
     }
 
     private func resetTouchesAndTimers() {

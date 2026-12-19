@@ -274,4 +274,98 @@ final class RimePackImporterTests: XCTestCase {
         }
         XCTAssertTrue(store.loadIndex().packs.isEmpty)
     }
+
+    func testImportZipWithDuplicateSchemaIdAndTrailingCustomizationPatchSucceedsSafely() async throws {
+        let root = try makeTempDir(prefix: "freekey-importer-dup-custom")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = RimePackStore(rootDirectory: root.appendingPathComponent("store", isDirectory: true))
+        let zipURL = root.appendingPathComponent("dup_and_custom.zip")
+
+        let defaultYaml = """
+        config_version: "1.0"
+        schema_list:
+          - schema: mini_dup
+        menu:
+          page_size: 9
+        key_binder:
+          bindings:
+            - { when: paging, accept: comma, send: Page_Up }
+            - { when: has_menu, accept: period, send: Page_Down }
+        """
+        // Trailing customization block after patch: plus an existing key_binder/bindings override.
+        let defaultCustomYaml = """
+        patch:
+          "menu/page_size": 5
+          "key_binder/bindings":
+            - { when: paging, accept: comma, send: Page_Up }
+            - { when: has_menu, accept: period, send: Page_Down }
+        customization:
+          distribution_code_name: Squirrel
+          distribution_version: "1.0"
+        """
+        let schemaYaml = """
+        schema:
+          schema_id: mini_dup
+          name: Mini Dup
+          version: "1.0"
+        engine:
+          processors:
+            - ascii_composer
+            - key_binder
+            - speller
+            - punctuator
+            - selector
+            - navigator
+            - express_editor
+          segmentors:
+            - ascii_segmentor
+            - abc_segmentor
+            - punct_segmentor
+            - fallback_segmentor
+          translators:
+            - punct_translator
+            - script_translator
+        speller:
+          alphabet: zyxwvutsrqponmlkjihgfedcba
+          delimiter: " '"
+        translator:
+          dictionary: mini_dup
+          prism: mini_dup
+        punctuator:
+          half_shape:
+            ",": "，"
+            ".": "。"
+        key_binder:
+          import_preset: default
+        """
+        let dictYaml = """
+        ---
+        name: mini_dup
+        version: "1.0"
+        sort: by_weight
+        ...
+        啊\ta\t1000
+        你好\tni hao\t9000
+        """
+
+        // Two schema files declaring the exact same schema_id must NOT crash Dictionary(uniqueKeysWithValues:).
+        try makeZip(at: zipURL, entries: [
+            ("default.yaml", Data(defaultYaml.utf8)),
+            ("default.custom.yaml", Data(defaultCustomYaml.utf8)),
+            ("mini_dup.schema.yaml", Data(schemaYaml.utf8)),
+            ("mini_dup_backup.schema.yaml", Data(schemaYaml.utf8)),
+            ("mini_dup.dict.yaml", Data(dictYaml.utf8)),
+        ])
+
+        let summary = try RimePackImporter.importPack(from: zipURL, displayName: "重复Schema测试", into: store)
+        XCTAssertEqual(summary.schemaId, "mini_dup")
+
+        let packDir = store.packDirectory(id: summary.id)
+        let builtDefault = try String(contentsOf: packDir.appendingPathComponent("default.yaml"), encoding: .utf8)
+        XCTAssertFalse(
+            builtDefault.contains("accept: comma") && builtDefault.contains("send: Page_Up"),
+            "Expected comma Page_Up binding to be neutralized even with trailing customization block:\n\(builtDefault)"
+        )
+    }
 }

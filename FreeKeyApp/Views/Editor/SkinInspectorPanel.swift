@@ -191,7 +191,7 @@ struct SkinInspectorPanel: View {
                                 )
                             ) {
                                 ForEach(FeedbackConfig.SoundProfile.allCases, id: \.self) { profile in
-                                    Text(soundProfileTitle(profile)).tag(profile)
+                                    Text(profile.displayName).tag(profile)
                                 }
                             }
                             .pickerStyle(.menu)
@@ -455,21 +455,6 @@ struct SkinInspectorPanel: View {
                     }
                 }
             )
-        }
-    }
-
-    private func soundProfileTitle(_ profile: FeedbackConfig.SoundProfile) -> String {
-        switch profile {
-        case .system:
-            return "系统默认"
-        case .mechanicalClick:
-            return "清脆青轴"
-        case .mechanicalThock:
-            return "麻将闷响"
-        case .typewriter:
-            return "老式打字机"
-        case .softPop:
-            return "轻柔水滴"
         }
     }
 

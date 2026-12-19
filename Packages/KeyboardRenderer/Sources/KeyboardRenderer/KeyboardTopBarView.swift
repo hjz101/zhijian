@@ -232,9 +232,10 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
 
     private let preeditLabel = UILabel()
     private let separatorLine = UIView()
-    private let toolbarStack = UIStackView()
     private let candidateScrollView = UIScrollView()
     private let candidateStack = UIStackView()
+    private let toolbarScrollView = UIScrollView()
+    private let toolbarStack = UIStackView()
     private let loadMoreButton = UIButton(type: .system)
     private let fallbackGlobeButton = UIButton(type: .system)
 
@@ -325,12 +326,7 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
         separatorLine.backgroundColor = UIColor.black.withAlphaComponent(0.08)
         addSubview(separatorLine)
 
-        toolbarStack.axis = .horizontal
-        toolbarStack.distribution = .fillEqually
-        toolbarStack.alignment = .fill
-        toolbarStack.spacing = 4
-        addSubview(toolbarStack)
-
+        // Add candidateScrollView before toolbarScrollView so subview discovery order stays stable.
         candidateScrollView.showsHorizontalScrollIndicator = false
         candidateScrollView.alwaysBounceHorizontal = true
         disableScrollEdgeEffects(on: candidateScrollView)
@@ -341,6 +337,17 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
         candidateStack.alignment = .center
         candidateStack.spacing = 6
         candidateScrollView.addSubview(candidateStack)
+
+        toolbarScrollView.showsHorizontalScrollIndicator = false
+        toolbarScrollView.alwaysBounceHorizontal = false
+        disableScrollEdgeEffects(on: toolbarScrollView)
+        addSubview(toolbarScrollView)
+
+        toolbarStack.axis = .horizontal
+        toolbarStack.distribution = .fillEqually
+        toolbarStack.alignment = .fill
+        toolbarStack.spacing = 4
+        toolbarScrollView.addSubview(toolbarStack)
 
         loadMoreButton.setImage(UIImage(systemName: "chevron.right"), for: .normal)
         loadMoreButton.accessibilityLabel = "更多候选词"
@@ -376,7 +383,7 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
 
     private func updateVisibility() {
         let isComposing = !candidates.isEmpty
-        toolbarStack.isHidden = isComposing
+        toolbarScrollView.isHidden = isComposing
         candidateScrollView.isHidden = !isComposing
         loadMoreButton.isHidden = !(isComposing && hasMoreCandidates)
         fallbackGlobeButton.isHidden = !shouldShowFallbackGlobe
@@ -503,7 +510,24 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
         let contentFrame = CGRect(x: contentX, y: stripY, width: contentWidth, height: stripH)
         let showMore = !candidates.isEmpty && hasMoreCandidates
         let moreWidth: CGFloat = showMore ? 32 : 0
-        toolbarStack.frame = contentFrame
+        toolbarScrollView.frame = contentFrame
+        toolbarStack.distribution = .fill
+        let toolbarFit = toolbarStack.systemLayoutSizeFitting(
+            CGSize(width: UIView.layoutFittingCompressedSize.width, height: stripH),
+            withHorizontalFittingPriority: .fittingSizeLevel,
+            verticalFittingPriority: .required
+        )
+        if toolbarFit.width <= contentWidth {
+            toolbarStack.distribution = .fillEqually
+            toolbarStack.frame = CGRect(x: 0, y: 0, width: contentWidth, height: stripH)
+            toolbarScrollView.contentSize = CGSize(width: contentWidth, height: stripH)
+            toolbarScrollView.isScrollEnabled = false
+        } else {
+            toolbarStack.distribution = .fill
+            toolbarStack.frame = CGRect(x: 0, y: 0, width: toolbarFit.width, height: stripH)
+            toolbarScrollView.contentSize = CGSize(width: toolbarFit.width, height: stripH)
+            toolbarScrollView.isScrollEnabled = true
+        }
         candidateScrollView.frame = CGRect(x: contentX, y: stripY, width: max(0, contentWidth - moreWidth), height: stripH)
         loadMoreButton.frame = CGRect(x: contentFrame.maxX - moreWidth, y: stripY, width: moreWidth, height: stripH)
 
