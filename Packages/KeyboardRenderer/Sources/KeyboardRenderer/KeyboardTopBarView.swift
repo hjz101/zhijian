@@ -210,7 +210,25 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
 
     public var onAction: ((KeyAction) -> Void)?
     public var onSelectCandidate: ((Int) -> Void)?
+    public var onSelectCandidateCharacter: ((Int, Bool) -> Void)?
+    public var onDeleteCandidate: ((Int) -> Void)?
     public var onRequestMoreCandidates: (() -> Void)?
+
+    public var isTraditionalChinese: Bool = false {
+        didSet {
+            guard isTraditionalChinese != oldValue else { return }
+            rebuildToolbarButtons()
+            setNeedsLayout()
+        }
+    }
+
+    public var unicodeFontStyle: UnicodeFontStyle = .normal {
+        didSet {
+            guard unicodeFontStyle != oldValue else { return }
+            rebuildToolbarButtons()
+            setNeedsLayout()
+        }
+    }
 
     private var toolbarItems: [ToolbarItemSpec] = ToolbarItemSpec.defaultItems
     private var style = CandidateBarStyle(
@@ -229,6 +247,7 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
     private var hasMoreCandidates: Bool = false
     private var isRequestingMoreCandidates: Bool = false
     private var shouldShowFallbackGlobe: Bool = false
+    private var activeCandidateActionTarget: CandidateItem?
 
     private let preeditLabel = UILabel()
     private let separatorLine = UIView()
@@ -236,6 +255,8 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
     private let candidateStack = UIStackView()
     private let toolbarScrollView = UIScrollView()
     private let toolbarStack = UIStackView()
+    private let candidateActionScrollView = UIScrollView()
+    private let candidateActionStack = UIStackView()
     private let loadMoreButton = UIButton(type: .system)
     private let fallbackGlobeButton = UIButton(type: .system)
 
@@ -285,6 +306,7 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
         self.isChineseActive = isChineseActive
         self.hasMoreCandidates = hasMoreCandidates
         self.isRequestingMoreCandidates = false
+        self.activeCandidateActionTarget = nil
         if !preedit.isEmpty, transientBanner != nil {
             bannerClearWorkItem?.cancel()
             bannerClearWorkItem = nil
@@ -349,6 +371,17 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
         toolbarStack.spacing = 4
         toolbarScrollView.addSubview(toolbarStack)
 
+        candidateActionScrollView.showsHorizontalScrollIndicator = false
+        candidateActionScrollView.alwaysBounceHorizontal = false
+        candidateActionScrollView.isHidden = true
+        disableScrollEdgeEffects(on: candidateActionScrollView)
+        addSubview(candidateActionScrollView)
+
+        candidateActionStack.axis = .horizontal
+        candidateActionStack.alignment = .center
+        candidateActionStack.spacing = 6
+        candidateActionScrollView.addSubview(candidateActionStack)
+
         loadMoreButton.setImage(UIImage(systemName: "chevron.right"), for: .normal)
         loadMoreButton.accessibilityLabel = "更多候选词"
         loadMoreButton.addAction(UIAction { [weak self] _ in
@@ -383,9 +416,11 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
 
     private func updateVisibility() {
         let isComposing = !candidates.isEmpty
+        let showingCandidateActions = isComposing && activeCandidateActionTarget != nil
         toolbarScrollView.isHidden = isComposing
-        candidateScrollView.isHidden = !isComposing
-        loadMoreButton.isHidden = !(isComposing && hasMoreCandidates)
+        candidateScrollView.isHidden = !isComposing || showingCandidateActions
+        candidateActionScrollView.isHidden = !showingCandidateActions
+        loadMoreButton.isHidden = !(isComposing && hasMoreCandidates && !showingCandidateActions)
         fallbackGlobeButton.isHidden = !shouldShowFallbackGlobe
     }
 
@@ -415,6 +450,7 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
         }
 
         let tint = UIColor(freeKeyHex: style.textColor, fallback: .label)
+        let accent = UIColor(freeKeyHex: style.highlightedBackgroundColor, fallback: .systemBlue)
         let activeItems = toolbarItems.filter { item in
             guard item.isEnabled else { return false }
             if shouldShowFallbackGlobe && item.action == .nextKeyboard {
@@ -425,15 +461,28 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
         for item in activeItems {
             let button = UIButton(type: .system)
             var config = UIButton.Configuration.plain()
-            let title = (item.kind == .toggleLanguage) ? (isChineseActive ? "中" : "英") : item.title
+            let title: String
+            var isHighlighted = false
+            switch item.kind {
+            case .toggleLanguage:
+                title = isChineseActive ? "中" : "英"
+            case .traditionalChinese:
+                title = isTraditionalChinese ? "繁" : "简"
+                isHighlighted = isTraditionalChinese
+            case .unicodeFont:
+                title = unicodeFontStyle.shortBadge
+                isHighlighted = (unicodeFontStyle != .normal)
+            default:
+                title = item.title
+            }
             config.title = title
             config.image = UIImage(systemName: item.systemImage)
             config.imagePadding = 3
             config.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4)
-            config.baseForegroundColor = tint
+            config.baseForegroundColor = isHighlighted ? accent : tint
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
                 var attrs = incoming
-                attrs.font = .systemFont(ofSize: 12, weight: .medium)
+                attrs.font = .systemFont(ofSize: 12, weight: isHighlighted ? .semibold : .medium)
                 return attrs
             }
             button.configuration = config
@@ -465,6 +514,10 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
                 button.layer.cornerRadius = 6
                 button.clipsToBounds = true
                 button.addTarget(self, action: #selector(handleCandidateTap(_:)), for: .touchUpInside)
+                let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleCandidateLongPress(_:)))
+                longPress.minimumPressDuration = 0.38
+                longPress.cancelsTouchesInView = true
+                button.addGestureRecognizer(longPress)
                 candidateButtonPool.append(button)
             }
 
@@ -491,6 +544,75 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
         onSelectCandidate?(sender.tag)
     }
 
+    @objc private func handleCandidateLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began, let button = gesture.view as? UIButton else { return }
+        guard let candidate = candidates.first(where: { $0.index == button.tag }) else { return }
+        let canPickChars = candidate.text.count >= 2
+        let canDelete = candidate.index >= 0
+        guard canPickChars || canDelete else { return }
+        presentCandidateActionBar(for: candidate)
+    }
+
+    private func presentCandidateActionBar(for candidate: CandidateItem) {
+        activeCandidateActionTarget = candidate
+        for view in candidateActionStack.arrangedSubviews {
+            candidateActionStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        let accentBg = UIColor(freeKeyHex: style.highlightedBackgroundColor, fallback: .systemBlue)
+        let accentFg = UIColor(freeKeyHex: style.highlightedTextColor, fallback: .white)
+        let normalFg = UIColor(freeKeyHex: style.textColor, fallback: .label)
+
+        func makeActionButton(title: String, foreground: UIColor, background: UIColor, handler: @escaping () -> Void) -> UIButton {
+            let btn = UIButton(type: .system)
+            var cfg = UIButton.Configuration.filled()
+            cfg.title = title
+            cfg.cornerStyle = .capsule
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+            cfg.baseBackgroundColor = background
+            cfg.baseForegroundColor = foreground
+            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var attrs = incoming
+                attrs.font = .systemFont(ofSize: 12, weight: .semibold)
+                return attrs
+            }
+            btn.configuration = cfg
+            btn.addAction(UIAction { _ in handler() }, for: .touchUpInside)
+            return btn
+        }
+
+        if candidate.text.count >= 2, let first = candidate.text.first, let last = candidate.text.last {
+            candidateActionStack.addArrangedSubview(makeActionButton(title: "取首字「\(first)」", foreground: accentFg, background: accentBg) { [weak self] in
+                self?.activeCandidateActionTarget = nil
+                self?.updateVisibility()
+                self?.onSelectCandidateCharacter?(candidate.index, true)
+            })
+            candidateActionStack.addArrangedSubview(makeActionButton(title: "取尾字「\(last)」", foreground: accentFg, background: accentBg) { [weak self] in
+                self?.activeCandidateActionTarget = nil
+                self?.updateVisibility()
+                self?.onSelectCandidateCharacter?(candidate.index, false)
+            })
+        }
+
+        if candidate.index >= 0 {
+            candidateActionStack.addArrangedSubview(makeActionButton(title: "删除该词", foreground: .white, background: .systemRed) { [weak self] in
+                self?.activeCandidateActionTarget = nil
+                self?.updateVisibility()
+                self?.onDeleteCandidate?(candidate.index)
+            })
+        }
+
+        candidateActionStack.addArrangedSubview(makeActionButton(title: "取消", foreground: normalFg, background: UIColor.black.withAlphaComponent(0.08)) { [weak self] in
+            self?.activeCandidateActionTarget = nil
+            self?.updateVisibility()
+        })
+
+        updateVisibility()
+        candidateActionScrollView.setContentOffset(.zero, animated: false)
+        setNeedsLayout()
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         let split = KeyboardTopBarLayout.splitHeights(totalHeight: bounds.height > 0 ? bounds.height : topBarHeight)
@@ -508,7 +630,7 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
         let contentX = globeWidth + 4
         let contentWidth = max(0, bounds.width - contentX - 4)
         let contentFrame = CGRect(x: contentX, y: stripY, width: contentWidth, height: stripH)
-        let showMore = !candidates.isEmpty && hasMoreCandidates
+        let showMore = !candidates.isEmpty && hasMoreCandidates && activeCandidateActionTarget == nil
         let moreWidth: CGFloat = showMore ? 32 : 0
         toolbarScrollView.frame = contentFrame
         toolbarStack.distribution = .fill
@@ -538,6 +660,15 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
         )
         candidateStack.frame = CGRect(x: 0, y: 0, width: fitSize.width, height: stripH)
         candidateScrollView.contentSize = CGSize(width: fitSize.width, height: stripH)
+
+        candidateActionScrollView.frame = contentFrame
+        let actionFit = candidateActionStack.systemLayoutSizeFitting(
+            CGSize(width: UIView.layoutFittingCompressedSize.width, height: stripH),
+            withHorizontalFittingPriority: .fittingSizeLevel,
+            verticalFittingPriority: .required
+        )
+        candidateActionStack.frame = CGRect(x: 0, y: 0, width: max(contentWidth, actionFit.width), height: stripH)
+        candidateActionScrollView.contentSize = CGSize(width: actionFit.width, height: stripH)
     }
 }
 

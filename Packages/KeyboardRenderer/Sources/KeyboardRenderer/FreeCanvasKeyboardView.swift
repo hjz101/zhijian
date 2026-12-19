@@ -210,6 +210,20 @@ public final class FreeCanvasKeyboardView: UIView {
         }
     }
 
+    public var isTraditionalChinese: Bool = false {
+        didSet {
+            guard isTraditionalChinese != oldValue else { return }
+            topBarView.isTraditionalChinese = isTraditionalChinese
+        }
+    }
+
+    public var unicodeFontStyle: UnicodeFontStyle = .normal {
+        didSet {
+            guard unicodeFontStyle != oldValue else { return }
+            topBarView.unicodeFontStyle = unicodeFontStyle
+        }
+    }
+
     public var oneHandedMode: OneHandedMode = .off {
         didSet {
             guard oneHandedMode != oldValue else { return }
@@ -270,6 +284,12 @@ public final class FreeCanvasKeyboardView: UIView {
     public var onKeyAction: ((KeyAction) -> Void)?
     public var onSelectCandidate: ((Int) -> Void)? {
         didSet { topBarView.onSelectCandidate = onSelectCandidate }
+    }
+    public var onSelectCandidateCharacter: ((Int, Bool) -> Void)? {
+        didSet { topBarView.onSelectCandidateCharacter = onSelectCandidateCharacter }
+    }
+    public var onDeleteCandidate: ((Int) -> Void)? {
+        didSet { topBarView.onDeleteCandidate = onDeleteCandidate }
     }
     public var onRequestMoreCandidates: (() -> Void)? {
         didSet { topBarView.onRequestMoreCandidates = onRequestMoreCandidates }
@@ -672,6 +692,8 @@ public final class FreeCanvasKeyboardView: UIView {
             self?.emitKeyAction(action)
         }
         topBarView.onSelectCandidate = onSelectCandidate
+        topBarView.onSelectCandidateCharacter = onSelectCandidateCharacter
+        topBarView.onDeleteCandidate = onDeleteCandidate
         topBarView.onRequestMoreCandidates = onRequestMoreCandidates
         addSubview(topBarView)
 
@@ -1441,7 +1463,7 @@ public final class FreeCanvasKeyboardView: UIView {
         switch action {
         case .character, .insertText, .space:
             return false
-        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard, .toggleOneHanded, .openSnippets, .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad, .macro:
+        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard, .toggleOneHanded, .openSnippets, .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad, .toggleTraditionalChinese, .cycleUnicodeFontStyle, .macro:
             return true
         }
     }
