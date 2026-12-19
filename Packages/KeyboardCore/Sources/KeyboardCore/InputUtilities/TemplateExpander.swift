@@ -45,6 +45,18 @@ public enum TemplateExpander {
         output = output.replacingOccurrences(of: "{{time}}", with: timeStr)
         output = output.replacingOccurrences(of: "{{datetime}}", with: dateTimeStr)
         output = output.replacingOccurrences(of: "{{weekday}}", with: weekdayStr)
+        if output.contains("{{lunar}}") {
+            output = output.replacingOccurrences(
+                of: "{{lunar}}",
+                with: FormatConverter.lunarDateString(for: now, timeZone: timeZone)
+            )
+        }
+        if output.contains("{{timestamp}}") {
+            output = output.replacingOccurrences(
+                of: "{{timestamp}}",
+                with: FormatConverter.unixTimestampString(for: now)
+            )
+        }
 
         var missingClipboard = false
         if output.contains("{{clipboard}}") {
