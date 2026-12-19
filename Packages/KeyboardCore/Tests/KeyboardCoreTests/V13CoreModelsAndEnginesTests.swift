@@ -220,3 +220,41 @@ import Testing
     #expect(optimized[2].frame.x + optimized[2].frame.width <= neighborKey.frame.x + 1e-9)
     #expect(adjustedCount == 1)
 }
+
+@Test func testErgonomicOptimizerRejectsSwapIntoNewOverlapAndSanitizesCorruptHeatmap() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("fk-hm-corrupt-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let keyA = CanvasKeySpec(frame: NormalizedRect(x: 0.10, y: 0.1, width: 0.10, height: 0.2), label: "A", primaryAction: .character("a"))
+    let keyB = CanvasKeySpec(frame: NormalizedRect(x: 0.195, y: 0.1, width: 0.10, height: 0.2), label: "B", primaryAction: .character("b"))
+    let keyC = CanvasKeySpec(frame: NormalizedRect(x: 0.295, y: 0.1, width: 0.10, height: 0.2), label: "C", primaryAction: .character("c"))
+
+    // keyB overlaps keyA by 0.005 on the left, and touches keyC on the right; shifting right would clear keyA but overlap keyC.
+    let duplicateStatsHeatmap = PresetTouchHeatmap(presetId: UUID(), stats: [
+        KeyTouchOffsetStat(keyId: keyB.id, layerId: .main, sampleCount: 10, meanDxNormalized: 0.5, meanDyNormalized: 0),
+        KeyTouchOffsetStat(keyId: keyB.id, layerId: .main, sampleCount: 10, meanDxNormalized: 0.5, meanDyNormalized: 0),
+    ])
+    let (optimized, adjusted) = ErgonomicLayoutOptimizer.optimize(
+        keys: [keyA, keyB, keyC],
+        layerId: .main,
+        heatmap: duplicateStatsHeatmap
+    )
+    #expect(adjusted == 0)
+    #expect(abs(optimized[1].frame.x - keyB.frame.x) < 1e-9)
+
+    // Corrupt heatmap JSON with sampleCount == -1 and duplicate entries must sanitize without NaN or crash.
+    let presetId = UUID()
+    let store = TouchHeatmapStore(rootDirectory: tempDir)
+    try FileManager.default.createDirectory(at: store.heatmapDirectory, withIntermediateDirectories: true)
+    let corruptPayload = PresetTouchHeatmap(presetId: presetId, stats: [
+        KeyTouchOffsetStat(keyId: keyA.id, layerId: .main, sampleCount: -1, meanDxNormalized: 0.2, meanDyNormalized: 0.2),
+        KeyTouchOffsetStat(keyId: keyB.id, layerId: .main, sampleCount: 3, meanDxNormalized: 0.1, meanDyNormalized: 0.1),
+        KeyTouchOffsetStat(keyId: keyB.id, layerId: .main, sampleCount: 9, meanDxNormalized: 0.2, meanDyNormalized: 0.2),
+    ])
+    try JSONEncoder().encode(corruptPayload).write(to: store.fileURL(for: presetId), options: .atomic)
+
+    let loaded = store.load(presetId: presetId)
+    #expect(loaded.stats.count == 1)
+    #expect(loaded.stats[0].keyId == keyB.id)
+    #expect(loaded.stats[0].sampleCount == 3)
+}

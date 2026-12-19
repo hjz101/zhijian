@@ -71,7 +71,7 @@ final class V13EditorAndExtensionTests: XCTestCase {
         let tempRoot = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let store = PresetGalleryStore(storageRootURL: tempRoot)
+        let store = PresetGalleryStore(libraryStore: PresetLibraryStore(rootDirectory: tempRoot))
         let basePreset = try XCTUnwrap(store.presets.first)
         let viewModel = EditorViewModel(
             preset: basePreset,
@@ -184,10 +184,11 @@ final class V13EditorAndExtensionTests: XCTestCase {
 
         let topBarHeight = CGFloat(preset.canvas.topBarHeight)
         let keyAreaHeight = view.bounds.height - topBarHeight
-        // Tap slightly right of keyA center (keyA spans x: 40..160, y: 10%..50% of keyAreaHeight).
+        // `simulateCleanPrimaryTap(at:)` takes canvasContainerView-local coordinates
+        // (keyA spans x: 40..160, y: 10%..50% of keyAreaHeight).
         let tapPoint = CGPoint(
             x: 115,
-            y: topBarHeight + keyAreaHeight * 0.30
+            y: keyAreaHeight * 0.30
         )
         view.simulateCleanPrimaryTap(at: tapPoint)
 

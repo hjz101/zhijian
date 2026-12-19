@@ -66,8 +66,25 @@ public struct TouchHeatmapStore: Sendable {
     public func load(presetId: UUID) -> PresetTouchHeatmap {
         let url = fileURL(for: presetId)
         guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(PresetTouchHeatmap.self, from: data) else {
+              var decoded = try? JSONDecoder().decode(PresetTouchHeatmap.self, from: data) else {
             return PresetTouchHeatmap(presetId: presetId)
+        }
+        var seen: Set<String> = []
+        decoded.stats = decoded.stats.compactMap { stat in
+            guard stat.sampleCount > 0,
+                  stat.meanDxNormalized.isFinite,
+                  stat.meanDyNormalized.isFinite else {
+                return nil
+            }
+            let composite = Self.compositeKey(stat.keyId, stat.layerId)
+            guard seen.insert(composite).inserted else { return nil }
+            return KeyTouchOffsetStat(
+                keyId: stat.keyId,
+                layerId: stat.layerId,
+                sampleCount: stat.sampleCount,
+                meanDxNormalized: min(max(stat.meanDxNormalized, -Self.maxAbsOffset), Self.maxAbsOffset),
+                meanDyNormalized: min(max(stat.meanDyNormalized, -Self.maxAbsOffset), Self.maxAbsOffset)
+            )
         }
         return decoded
     }
@@ -95,11 +112,16 @@ public struct TouchHeatmapStore: Sendable {
             let clampedDy = min(max(sample.dy, -Self.maxAbsOffset), Self.maxAbsOffset)
             let composite = Self.compositeKey(sample.keyId, sample.layerId)
 
-            if var stat = byKey[composite] {
-                let nextCount = stat.sampleCount + 1
-                stat.meanDxNormalized += (clampedDx - stat.meanDxNormalized) / Double(nextCount)
-                stat.meanDyNormalized += (clampedDy - stat.meanDyNormalized) / Double(nextCount)
-                stat.sampleCount = nextCount
+            if var stat = byKey[composite], stat.sampleCount > 0, stat.meanDxNormalized.isFinite, stat.meanDyNormalized.isFinite {
+                if stat.sampleCount < Int.max {
+                    let nextCount = stat.sampleCount + 1
+                    stat.meanDxNormalized += (clampedDx - stat.meanDxNormalized) / Double(nextCount)
+                    stat.meanDyNormalized += (clampedDy - stat.meanDyNormalized) / Double(nextCount)
+                    stat.sampleCount = nextCount
+                } else {
+                    stat.meanDxNormalized = stat.meanDxNormalized * 0.99 + clampedDx * 0.01
+                    stat.meanDyNormalized = stat.meanDyNormalized * 0.99 + clampedDy * 0.01
+                }
                 byKey[composite] = stat
             } else {
                 byKey[composite] = KeyTouchOffsetStat(

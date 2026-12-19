@@ -783,9 +783,13 @@ public final class FreeCanvasKeyboardView: UIView {
         let targetSize = bounds.size
         let scale = window?.screen.scale ?? (traitCollection.displayScale > 0 ? traitCollection.displayScale : 3.0)
 
-        if palette.backdropGlassEnabled {
-            let blurStyle: UIBlurEffect.Style = isDarkAppearance ? .systemThinMaterialDark : .systemThinMaterialLight
-            backdropBlurView.effect = UIBlurEffect(style: blurStyle)
+        let desiredBlurStyle: UIBlurEffect.Style? = palette.backdropGlassEnabled
+            ? (isDarkAppearance ? .systemThinMaterialDark : .systemThinMaterialLight)
+            : nil
+        if let desiredBlurStyle {
+            if backdropBlurView.isHidden || (backdropBlurView.effect == nil) || force {
+                backdropBlurView.effect = UIBlurEffect(style: desiredBlurStyle)
+            }
             backdropBlurView.isHidden = false
         } else {
             backdropBlurView.effect = nil
@@ -973,6 +977,7 @@ public final class FreeCanvasKeyboardView: UIView {
                 node.surfaceLayer.backgroundColor = baseFillColor.withAlphaComponent(0.72).cgColor
                 node.sheenLayer.isHidden = false
                 node.sheenLayer.frame = surfaceBounds
+                node.sheenLayer.locations = nil
                 node.sheenLayer.colors = [
                     UIColor.white.withAlphaComponent(isDarkAppearance ? 0.18 : 0.45).cgColor,
                     UIColor.white.withAlphaComponent(0.02).cgColor,
@@ -980,7 +985,9 @@ public final class FreeCanvasKeyboardView: UIView {
                 node.surfaceLayer.borderColor = (borderWidth > 0.01
                     ? UIColor(freeKeyHex: borderHex)
                     : UIColor.white.withAlphaComponent(isDarkAppearance ? 0.22 : 0.65)).cgColor
-                node.surfaceLayer.borderWidth = max(0.8, borderWidth)
+                node.surfaceLayer.borderWidth = isCapsLocked && key.primaryAction == .shift
+                    ? max(1.8, borderWidth)
+                    : max(0.8, borderWidth)
 
             case .liquidGlass:
                 node.surfaceLayer.backgroundColor = baseFillColor.withAlphaComponent(0.58).cgColor
@@ -995,7 +1002,9 @@ public final class FreeCanvasKeyboardView: UIView {
                 node.surfaceLayer.borderColor = (borderWidth > 0.01
                     ? UIColor(freeKeyHex: borderHex)
                     : UIColor.white.withAlphaComponent(isDarkAppearance ? 0.35 : 0.85)).cgColor
-                node.surfaceLayer.borderWidth = max(1.0, borderWidth)
+                node.surfaceLayer.borderWidth = isCapsLocked && key.primaryAction == .shift
+                    ? max(2.0, borderWidth)
+                    : max(1.0, borderWidth)
             }
 
             // Keycap image texture (per-key override takes precedence over global style texture).
@@ -1054,43 +1063,59 @@ public final class FreeCanvasKeyboardView: UIView {
             let subColor = UIColor(freeKeyHex: subHex, fallback: .secondaryLabel).cgColor
             let subInsetX: CGFloat = (shape == .circle) ? max(6, surfaceBounds.width * 0.16) : 4
             let subInsetY: CGFloat = (shape == .circle) ? max(4, surfaceBounds.height * 0.12) : 2
-            let halfWidth = max(0, surfaceBounds.width - subInsetX * 2)
+            let fullSubWidth = max(0, surfaceBounds.width - subInsetX * 2)
+            let splitSubWidth = max(0, (fullSubWidth - 2) * 0.5)
+            let upText = palette.showSwipeSubLabels ? key.swipeUpLabel : nil
+            let downText = palette.showSwipeSubLabels ? key.swipeDownLabel : nil
+            let leftText = palette.showSwipeSubLabels ? key.swipeLeftLabel : nil
+            let rightText = palette.showSwipeSubLabels ? key.swipeRightLabel : nil
+            let hasBothTop = !(upText ?? "").isEmpty && !(leftText ?? "").isEmpty
+            let hasBothBottom = !(downText ?? "").isEmpty && !(rightText ?? "").isEmpty
+            let bottomY = max(0, surfaceBounds.height - subLineHeight - subInsetY)
 
             configureSubLabel(
                 node.swipeUpLabel,
-                text: palette.showSwipeSubLabels ? key.swipeUpLabel : nil,
+                text: upText,
                 font: subFont,
                 fontSize: subFontSize,
                 color: subColor,
                 scale: scale,
-                frame: CGRect(x: subInsetX, y: subInsetY, width: halfWidth, height: subLineHeight)
+                frame: hasBothTop
+                    ? CGRect(x: subInsetX + splitSubWidth + 2, y: subInsetY, width: splitSubWidth, height: subLineHeight)
+                    : CGRect(x: subInsetX, y: subInsetY, width: fullSubWidth, height: subLineHeight)
             )
             configureSubLabel(
                 node.swipeDownLabel,
-                text: palette.showSwipeSubLabels ? key.swipeDownLabel : nil,
+                text: downText,
                 font: subFont,
                 fontSize: subFontSize,
                 color: subColor,
                 scale: scale,
-                frame: CGRect(x: subInsetX, y: max(0, surfaceBounds.height - subLineHeight - subInsetY), width: halfWidth, height: subLineHeight)
+                frame: hasBothBottom
+                    ? CGRect(x: subInsetX + splitSubWidth + 2, y: bottomY, width: splitSubWidth, height: subLineHeight)
+                    : CGRect(x: subInsetX, y: bottomY, width: fullSubWidth, height: subLineHeight)
             )
             configureSubLabel(
                 node.swipeLeftLabel,
-                text: palette.showSwipeSubLabels ? key.swipeLeftLabel : nil,
+                text: leftText,
                 font: subFont,
                 fontSize: subFontSize,
                 color: subColor,
                 scale: scale,
-                frame: CGRect(x: subInsetX, y: subInsetY, width: halfWidth, height: subLineHeight)
+                frame: hasBothTop
+                    ? CGRect(x: subInsetX, y: subInsetY, width: splitSubWidth, height: subLineHeight)
+                    : CGRect(x: subInsetX, y: subInsetY, width: fullSubWidth, height: subLineHeight)
             )
             configureSubLabel(
                 node.swipeRightLabel,
-                text: palette.showSwipeSubLabels ? key.swipeRightLabel : nil,
+                text: rightText,
                 font: subFont,
                 fontSize: subFontSize,
                 color: subColor,
                 scale: scale,
-                frame: CGRect(x: subInsetX, y: max(0, surfaceBounds.height - subLineHeight - subInsetY), width: halfWidth, height: subLineHeight)
+                frame: hasBothBottom
+                    ? CGRect(x: subInsetX, y: bottomY, width: splitSubWidth, height: subLineHeight)
+                    : CGRect(x: subInsetX, y: bottomY, width: fullSubWidth, height: subLineHeight)
             )
 
             if node.wasPressed != isPressed {
@@ -1172,7 +1197,7 @@ public final class FreeCanvasKeyboardView: UIView {
         }
 
         let pointSize = min(max(12, fontSize), min(surfaceBounds.width, surfaceBounds.height) * 0.56)
-        let cacheKey = "\(symbolName)|\(Int(pointSize.rounded()))|\(tintColor.description)" as NSString
+        let cacheKey = "\(symbolName)|\(Int(pointSize.rounded()))|\(tintColor.description)|\(String(format: "%.1f", scale))" as NSString
         let image: UIImage?
         if let cached = symbolImageCache.object(forKey: cacheKey) {
             image = cached
@@ -1180,8 +1205,15 @@ public final class FreeCanvasKeyboardView: UIView {
             let cfg = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
             if let raw = UIImage(systemName: symbolName, withConfiguration: cfg) {
                 let tinted = raw.withTintColor(tintColor, renderingMode: .alwaysOriginal)
-                symbolImageCache.setObject(tinted, forKey: cacheKey)
-                image = tinted
+                let size = CGSize(width: max(1, ceil(tinted.size.width)), height: max(1, ceil(tinted.size.height)))
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = max(1, scale)
+                format.opaque = false
+                let rasterized = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                    tinted.draw(in: CGRect(origin: .zero, size: size))
+                }
+                symbolImageCache.setObject(rasterized, forKey: cacheKey)
+                image = rasterized
             } else {
                 image = nil
             }

@@ -10,6 +10,7 @@ struct SharePresetSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var shareCode: String = ""
     @State private var qrImage: UIImage?
+    @State private var kbPackURL: URL?
     @State private var errorMessage: String?
     @State private var didCopyCode = false
 
@@ -81,21 +82,48 @@ struct SharePresetSheet: View {
                                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
                         }
 
-                        HStack(spacing: 12) {
-                            Button {
-                                UIPasteboard.general.string = shareCode
-                                didCopyCode = true
-                            } label: {
-                                Label(didCopyCode ? "已复制" : "复制分享码", systemImage: didCopyCode ? "checkmark" : "doc.on.doc")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
+                        VStack(spacing: 10) {
+                            HStack(spacing: 12) {
+                                Button {
+                                    UIPasteboard.general.string = shareCode
+                                    didCopyCode = true
+                                } label: {
+                                    Label(didCopyCode ? "已复制" : "复制分享码", systemImage: didCopyCode ? "checkmark" : "doc.on.doc")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
 
-                            ShareLink(item: shareCode) {
-                                Label("转发文字", systemImage: "square.and.arrow.up")
-                                    .frame(maxWidth: .infinity)
+                                ShareLink(item: shareCode) {
+                                    Label("转发文字", systemImage: "square.and.arrow.up")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
                             }
-                            .buttonStyle(.bordered)
+
+                            HStack(spacing: 12) {
+                                if !exceedsQRRecommendation, let qrImage {
+                                    let swiftUIImage = Image(uiImage: qrImage)
+                                    ShareLink(
+                                        item: swiftUIImage,
+                                        preview: SharePreview("\(preset.name) 二维码", image: swiftUIImage)
+                                    ) {
+                                        Label("保存/分享二维码", systemImage: "qrcode")
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+
+                                if let kbPackURL {
+                                    ShareLink(
+                                        item: kbPackURL,
+                                        preview: SharePreview("\(preset.name).kbpack", image: Image(systemName: "keyboard"))
+                                    ) {
+                                        Label("导出完整 .kbpack", systemImage: "doc.zipper")
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
                         }
                     }
                 }
@@ -159,6 +187,7 @@ struct SharePresetSheet: View {
             if code.utf8.count <= PresetShareCodec.maxRecommendedQRBytes {
                 qrImage = QRCodeUtility.generateQRImage(from: code, scale: 6.0)
             }
+            kbPackURL = try? store.exportKBPack(id: preset.id)
         } catch {
             errorMessage = store.lastErrorMessage ?? error.localizedDescription
         }

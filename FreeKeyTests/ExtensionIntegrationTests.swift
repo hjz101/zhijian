@@ -212,12 +212,18 @@ final class ExtensionIntegrationTests: XCTestCase {
         keyboardView.layoutIfNeeded()
 
         // Verify redundant globe was replaced on main layer (no visible 🌐 text layer in interactive mode).
-        let canvasSublayers = keyboardView.subviews
-            .compactMap(\.layer.sublayers)
-            .flatMap { $0 }
-            .flatMap { $0.sublayers ?? [] }
-            .compactMap { $0 as? CATextLayer }
-            .compactMap { $0.string as? String }
+        func collectVisibleTextLayerStrings(in layer: CALayer) -> [String] {
+            guard !layer.isHidden else { return [] }
+            var texts: [String] = []
+            if let textLayer = layer as? CATextLayer, let str = textLayer.string as? String {
+                texts.append(str)
+            }
+            for sub in layer.sublayers ?? [] {
+                texts.append(contentsOf: collectVisibleTextLayerStrings(in: sub))
+            }
+            return texts
+        }
+        let canvasSublayers = keyboardView.subviews.flatMap { collectVisibleTextLayerStrings(in: $0.layer) }
         XCTAssertFalse(canvasSublayers.contains("🌐"), "Expected redundant 🌐 to be substituted when needsInputModeSwitchKey == false")
         XCTAssertTrue(canvasSublayers.contains("，"), "Expected Chinese comma replacement for redundant 🌐 on main layer")
 

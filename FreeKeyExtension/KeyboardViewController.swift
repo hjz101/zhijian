@@ -529,7 +529,14 @@ final class KeyboardViewController: UIInputViewController {
         let queued = pendingKeyActions
         pendingKeyActions.removeAll(keepingCapacity: false)
         for action in queued {
-            applyCoordinatorOutput(coordinator.handle(action))
+            if case let .macro(steps) = action {
+                if coordinator.hasActiveComposition {
+                    applyCoordinatorOutput(coordinator.handle(.macro(steps)))
+                }
+                executeMacroSteps(steps)
+            } else {
+                applyCoordinatorOutput(coordinator.handle(action))
+            }
         }
         desiredChineseActive = coordinator.isChineseActive
         if queued.isEmpty {
@@ -545,7 +552,11 @@ final class KeyboardViewController: UIInputViewController {
         let queued = pendingKeyActions
         pendingKeyActions.removeAll(keepingCapacity: false)
         for action in queued {
-            applyDirectFallback(for: action)
+            if case let .macro(steps) = action {
+                executeMacroSteps(steps)
+            } else {
+                applyDirectFallback(for: action)
+            }
         }
     }
 
@@ -596,7 +607,7 @@ final class KeyboardViewController: UIInputViewController {
 
         case .toggleTrackpad:
             swipeDeleteUndoStack.removeAll(keepingCapacity: false)
-            keyboardView?.presentTrackpadOverlay()
+            // FreeCanvasKeyboardView.emitKeyAction owns toggling the trackpad overlay directly.
 
         case .toggleLanguage:
             handleLanguageToggle()
@@ -621,35 +632,43 @@ final class KeyboardViewController: UIInputViewController {
 
         case .macro(let steps):
             swipeDeleteUndoStack.removeAll(keepingCapacity: false)
+            if !isEngineReady && !engineWarmupFailed {
+                pendingKeyActions.append(.macro(steps))
+                return
+            }
             if isEngineReady, let coordinator = inputCoordinator, coordinator.hasActiveComposition {
                 applyCoordinatorOutput(coordinator.handle(.macro(steps)))
             }
-            let plan = MacroExecutor.buildPlan(
-                steps: steps,
-                clipboardTextProvider: { [weak self] in
-                    guard let self, self.hasFullAccess else { return nil }
-                    return UIPasteboard.general.string
-                }
-            )
-            for operation in plan.operations {
-                switch operation {
-                case .insertText(let text):
-                    textDocumentProxy.insertText(text)
-                case .deleteBackward(let count):
-                    for _ in 0..<count {
-                        textDocumentProxy.deleteBackward()
-                    }
-                case .moveCursor(let offset):
-                    textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
-                }
-            }
-            if plan.missingClipboardForTemplate {
-                keyboardView?.showTransientBanner("需开启完全访问才能使用 {{clipboard}} 模板")
-            }
+            executeMacroSteps(steps)
 
         case .backspace, .space, .enter:
             swipeDeleteUndoStack.removeAll(keepingCapacity: false)
             forwardToEngineOrQueue(action)
+        }
+    }
+
+    private func executeMacroSteps(_ steps: [MacroStep]) {
+        let plan = MacroExecutor.buildPlan(
+            steps: steps,
+            clipboardTextProvider: { [weak self] in
+                guard let self, self.hasFullAccess else { return nil }
+                return UIPasteboard.general.string
+            }
+        )
+        for operation in plan.operations {
+            switch operation {
+            case .insertText(let text):
+                textDocumentProxy.insertText(text)
+            case .deleteBackward(let count):
+                for _ in 0..<count {
+                    textDocumentProxy.deleteBackward()
+                }
+            case .moveCursor(let offset):
+                textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
+            }
+        }
+        if plan.missingClipboardForTemplate {
+            keyboardView?.showTransientBanner(Self.missingClipboardTemplateBanner)
         }
     }
 

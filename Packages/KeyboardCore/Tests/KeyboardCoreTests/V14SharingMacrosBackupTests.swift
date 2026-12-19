@@ -212,3 +212,44 @@ func testFullBackupExportMergeReplaceAndFailureIsolation() throws {
     #expect(targetPresetStore.loadIndex()?.entries.count == 2)
     #expect(targetPresetStore.loadPreset(id: p1.id)?.name == "主力 26 键")
 }
+
+@Test
+func testShareCodeHandlesDuplicateToolbarItemsAndLegacyBranchStripsAssets() throws {
+    // 1. Legacy preset payload with image background + texture must still be stripped on decode.
+    var preset = StarterTemplates.standard26Key()
+    preset.skin.light.background = .image(assetName: "../escape.jpg", contentMode: .fill, blurRadius: 4, dimOpacity: 0.2)
+    preset.skin.light.keyStyle.textureAssetName = "tex.png"
+    struct LegacyWrapper: Encodable {
+        let version: Int = 1
+        let preset: KeyboardPreset
+    }
+    let legacyJSON = try JSONEncoder().encode(LegacyWrapper(preset: preset))
+    let legacyCompressed = try PresetShareCodec.zlibCompress(legacyJSON)
+    let legacyCode = PresetShareCodec.prefix + legacyCompressed.base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "=", with: "")
+    let decodedLegacy = try PresetShareCodec.decode(legacyCode)
+    if case .image = decodedLegacy.skin.light.background {
+        Issue.record("Legacy share payload must strip background image assets")
+    }
+    #expect(decodedLegacy.skin.light.keyStyle.textureAssetName == nil)
+
+    // 2. Duplicate toolbar entries in compact share code must NOT crash Dictionary(uniqueKeysWithValues:).
+    let encoded = try PresetShareCodec.encode(StarterTemplates.standard26Key())
+    let b64 = String(encoded.dropFirst(PresetShareCodec.prefix.count))
+    var stdB64 = b64.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    let rem = stdB64.count % 4
+    if rem > 0 { stdB64.append(String(repeating: "=", count: 4 - rem)) }
+    let compressed = try #require(Data(base64Encoded: stdB64))
+    let rawJSON = try PresetShareCodec.zlibDecompressStreaming(compressed, maxBytes: PresetShareCodec.maxDecompressedBytes)
+    var jsonStr = try #require(String(data: rawJSON, encoding: .utf8))
+    jsonStr = jsonStr.replacingOccurrences(of: "\"emoji\"", with: "\"emoji\",\"emoji\"")
+    let craftedCompressed = try PresetShareCodec.zlibCompress(Data(jsonStr.utf8))
+    let craftedCode = PresetShareCodec.prefix + craftedCompressed.base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "=", with: "")
+    let decodedCrafted = try PresetShareCodec.decode(craftedCode)
+    #expect(decodedCrafted.canvas.toolbarItems.count == ToolbarItemSpec.defaultItems.count)
+}

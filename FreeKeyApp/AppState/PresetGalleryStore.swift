@@ -252,15 +252,22 @@ final class PresetGalleryStore {
 
     func exportFullBackup(includeRimePacks: Bool) throws -> (url: URL, manifest: BackupManifest) {
         lastErrorMessage = nil
-        let exportDir = FileManager.default.temporaryDirectory
+        let fm = FileManager.default
+        let exportDir = fm.temporaryDirectory
             .appendingPathComponent("FreeKeyBackups", isDirectory: true)
+        if fm.fileExists(atPath: exportDir.path) {
+            try? fm.removeItem(at: exportDir)
+        }
+        try fm.createDirectory(at: exportDir, withIntermediateDirectories: true)
         let destinationURL = exportDir
             .appendingPathComponent("FreeKeyBackup-\(UUID().uuidString.prefix(8)).freekeybackup", isDirectory: false)
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0"
         do {
             let manifest = try FullBackupCodec.exportBackup(
-                from: rootDirectory,
-                to: destinationURL,
-                includeRimePacks: includeRimePacks
+                rootDirectory: rootDirectory,
+                includeRimePacks: includeRimePacks,
+                appVersion: appVersion,
+                to: destinationURL
             )
             return (url: destinationURL, manifest: manifest)
         } catch {
@@ -379,36 +386,40 @@ final class PresetGalleryStore {
                 return "方案包文件已损坏或格式不正确，无法读取。"
             }
         }
-        if let shareError = error as? PresetShareCodecError {
+        if let shareError = error as? ShareCodeError {
             switch shareError {
             case .invalidPrefix:
                 return "分享码格式无效（必须以 FK1: 开头）。"
-            case .invalidEncoding:
+            case .invalidBase64:
                 return "分享码字符编码损坏，请确认已完整复制。"
             case .decompressionFailed:
                 return "分享码解压失败，内容可能被截断或篡改。"
-            case .decompressedPayloadTooLarge:
+            case .payloadTooLarge:
                 return "分享码解压体积超过 256 KB 安全上限，已拒绝导入。"
-            case .invalidPresetPayload:
-                return "分享码内的键盘方案数据无效。"
-            case .unsupportedSchemaVersion:
+            case .unsupportedVersion:
                 return "该分享码版本不受当前 FreeKey 支持，请更新应用后重试。"
+            case .corruptPayload:
+                return "分享码内的键盘方案数据无效。"
             }
         }
         if let backupError = error as? FullBackupError {
             switch backupError {
             case .archiveTooLarge:
-                return "备份文件解压后超过安全体积上限，已拒绝恢复。"
+                return "备份文件解压后超过 60 MB 安全上限，已拒绝恢复。"
+            case .assetTooLarge:
+                return "备份文件内的单张图片资源超过 1 MB 上限，无法处理。"
+            case .rimePackTooLarge:
+                return "备份文件内的外部 Rime 词库包超过 30 MB 上限，无法处理。"
             case .pathTraversalDetected:
                 return "备份文件包含不安全的路径或符号链接，已拒绝恢复。"
             case .missingManifest:
                 return "备份文件缺少 backup_manifest.json，无法识别。"
-            case .unsupportedSchemaVersion:
+            case .unsupportedBackupVersion:
                 return "该备份文件版本不受当前 FreeKey 支持，请更新应用后重试。"
+            case .unsupportedPresetSchema:
+                return "备份文件内的键盘方案格式版本不受支持，请更新应用后重试。"
             case .corruptArchive:
-                return "备份文件已损坏或格式不正确，无法读取。"
-            case .invalidPayload:
-                return "备份文件内的数据格式校验失败，本地数据未受影响。"
+                return "备份文件已损坏或数据格式校验失败，本地数据未受影响。"
             }
         }
         return "处理方案失败：\(error.localizedDescription)"

@@ -73,8 +73,9 @@ public enum BackgroundStyle: Codable, Hashable, Sendable {
                 angle: angle.clamped(to: 0.0...360.0, fallback: 180.0)
             )
         case let .image(assetName, contentMode, blurRadius, dimOpacity):
+            let safeAssetName = (assetName.isEmpty || PresetPackageCodec.isSafeAssetName(assetName)) ? assetName : ""
             return .image(
-                assetName: assetName,
+                assetName: safeAssetName,
                 contentMode: contentMode,
                 blurRadius: blurRadius.clamped(to: 0.0...40.0, fallback: 0.0),
                 dimOpacity: dimOpacity.clamped(to: 0.0...0.95, fallback: 0.0)

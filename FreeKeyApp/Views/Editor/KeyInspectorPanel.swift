@@ -244,12 +244,12 @@ struct KeyInspectorPanel: View {
             }
 
             TextField(
-                "用空格或逗号分隔，如：。 ， ？ ！",
+                "用空格分隔，如：。 ， ？ ！",
                 text: Binding(
                     get: { (key.longPressCandidates ?? []).joined(separator: " ") },
                     set: { raw in
                         let parsed = raw
-                            .split(whereSeparator: { $0 == " " || $0 == "," || $0 == "，" || $0 == "\n" })
+                            .split(whereSeparator: { $0.isWhitespace })
                             .map(String.init)
                         viewModel.updateSelectedKey {
                             $0.longPressCandidates = parsed.isEmpty ? nil : parsed
@@ -258,6 +258,10 @@ struct KeyInspectorPanel: View {
                 )
             )
             .textFieldStyle(.roundedBorder)
+
+            Text("配置长按多候选后，长按该键将优先弹出多候选气泡（覆盖单步长按动作）。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -424,7 +428,8 @@ private struct StyleOverrideEditor: View {
             }
         }
         .onChange(of: selectedTextureItem) { _, newItem in
-            guard let newItem else { return }
+            guard let newItem, let targetKeyID = viewModel.selectedKeyID else { return }
+            let targetLayer = viewModel.activeLayer
             Task {
                 defer { selectedTextureItem = nil }
                 do {
@@ -432,7 +437,7 @@ private struct StyleOverrideEditor: View {
                         viewModel.errorMessage = BackgroundImageError.invalidImageData.localizedDescription
                         return
                     }
-                    try await viewModel.setKeycapTexture(data, target: .selectedKey)
+                    try await viewModel.setKeycapTexture(data, target: .key(id: targetKeyID, layer: targetLayer))
                 } catch {
                     viewModel.errorMessage = error.localizedDescription
                 }
@@ -850,7 +855,7 @@ private struct MacroStepsEditor: View {
             HStack(spacing: 6) {
                 Menu {
                     Button("插入文本（支持 {{date}}/{{clipboard}}）") {
-                        appendStep(.insertText(""))
+                        appendStep(.insertText("文本"))
                     }
                     Button("移动光标") {
                         appendStep(.moveCursor(-1))
@@ -867,11 +872,11 @@ private struct MacroStepsEditor: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
-                .disabled(steps.count >= MacroStep.maxStepsPerMacro)
+                .disabled(steps.count >= MacroStep.maxStepCount)
 
                 Spacer()
 
-                Text("\(steps.count)/\(MacroStep.maxStepsPerMacro) 步")
+                Text("\(steps.count)/\(MacroStep.maxStepCount) 步")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -882,17 +887,11 @@ private struct MacroStepsEditor: View {
     private func stepField(for step: MacroStep, at index: Int) -> some View {
         switch step {
         case let .insertText(text):
-            TextField(
-                "文本或模板，如 {{date}} / {{clipboard}}",
-                text: Binding(
-                    get: { text },
-                    set: { newValue in
-                        updateStep(at: index, with: .insertText(newValue))
-                    }
-                )
-            )
-            .textFieldStyle(.roundedBorder)
-            .font(.caption)
+            MacroTextStepField(initialText: text) { newValue in
+                if !newValue.isEmpty {
+                    updateStep(at: index, with: .insertText(newValue))
+                }
+            }
 
         case let .moveCursor(delta):
             Stepper(
@@ -900,7 +899,8 @@ private struct MacroStepsEditor: View {
                 value: Binding(
                     get: { delta },
                     set: { newValue in
-                        updateStep(at: index, with: .moveCursor(newValue))
+                        let nonZero = (newValue == 0) ? (delta < 0 ? 1 : -1) : newValue
+                        updateStep(at: index, with: .moveCursor(nonZero))
                     }
                 ),
                 in: -200...200
@@ -937,7 +937,7 @@ private struct MacroStepsEditor: View {
     }
 
     private func appendStep(_ step: MacroStep) {
-        guard steps.count < MacroStep.maxStepsPerMacro else { return }
+        guard steps.count < MacroStep.maxStepCount else { return }
         var updated = steps
         updated.append(step)
         steps = updated
@@ -956,5 +956,31 @@ private struct MacroStepsEditor: View {
         var updated = steps
         updated.swapAt(index, target)
         steps = updated
+    }
+}
+
+private struct MacroTextStepField: View {
+    let initialText: String
+    let onCommitNonEmpty: (String) -> Void
+    @State private var draftText: String
+
+    init(initialText: String, onCommitNonEmpty: @escaping (String) -> Void) {
+        self.initialText = initialText
+        self.onCommitNonEmpty = onCommitNonEmpty
+        _draftText = State(initialValue: initialText)
+    }
+
+    var body: some View {
+        TextField("文本或模板，如 {{date}} / {{clipboard}}", text: $draftText)
+            .textFieldStyle(.roundedBorder)
+            .font(.caption)
+            .onChange(of: draftText) { _, newValue in
+                onCommitNonEmpty(newValue)
+            }
+            .onChange(of: initialText) { _, newValue in
+                if !draftText.isEmpty && draftText != newValue {
+                    draftText = newValue
+                }
+            }
     }
 }

@@ -222,8 +222,11 @@ private struct CompactCanvasConfig: Codable {
             copy.isEnabled = enabledSet.contains(item.kind)
             return copy
         }
-        // Preserve custom order of enabled items if present.
-        let orderMap = Dictionary(uniqueKeysWithValues: tb.enumerated().map { ($0.element, $0.offset) })
+        // Preserve custom order of enabled items if present (ignore duplicates safely).
+        var orderMap: [ToolbarItemKind: Int] = [:]
+        for (offset, kind) in tb.enumerated() where orderMap[kind] == nil {
+            orderMap[kind] = offset
+        }
         items.sort { lhs, rhs in
             let lOrd = orderMap[lhs.kind] ?? Int.max
             let rOrd = orderMap[rhs.kind] ?? Int.max
@@ -381,7 +384,10 @@ public enum PresetShareCodec: Sendable {
             return compact.toKeyboardPreset()
         }
         if let legacyPreset = payload.preset {
-            var imported = legacyPreset.sanitized()
+            guard legacyPreset.schemaVersion == KeyboardPreset.currentSchemaVersion else {
+                throw ShareCodeError.unsupportedVersion
+            }
+            var imported = strippingHeavyAssets(from: legacyPreset.sanitized())
             imported.id = UUID()
             imported.updatedAt = Date()
             return imported
@@ -465,6 +471,7 @@ public enum PresetShareCodec: Sendable {
             stream.src_size = input.count
 
             while true {
+                let prevSrcSize = stream.src_size
                 stream.dst_ptr = dstBuffer
                 stream.dst_size = chunkSize
 
@@ -483,7 +490,7 @@ public enum PresetShareCodec: Sendable {
 
                 switch status {
                 case COMPRESSION_STATUS_OK:
-                    if produced == 0 && stream.src_size == 0 {
+                    if produced == 0 && (stream.src_size == 0 || stream.src_size == prevSrcSize) {
                         throw ShareCodeError.decompressionFailed
                     }
                     continue

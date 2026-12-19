@@ -857,7 +857,10 @@ private struct CanvasEditOverlay: View {
 
             // Optional local touch-offset heatmap overlay (center-to-landing vector + warm dot).
             if viewModel.showHeatmapOverlay {
-                let statsByKey = Dictionary(uniqueKeysWithValues: viewModel.activeLayerHeatmapStats.map { ($0.keyId, $0) })
+                let statsByKey = Dictionary(
+                    viewModel.activeLayerHeatmapStats.map { ($0.keyId, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
                 ForEach(viewModel.currentLayerKeys) { key in
                     if let stat = statsByKey[key.id], stat.sampleCount > 0 {
                         let rect = denormalizedRect(key.frame)

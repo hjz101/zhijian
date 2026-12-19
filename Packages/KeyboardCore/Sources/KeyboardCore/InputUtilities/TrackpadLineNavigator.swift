@@ -31,11 +31,11 @@ public enum TrackpadLineNavigator {
         guard !beforeCursor.isEmpty else { return 0 }
         let beforeChars = Array(beforeCursor)
 
-        if let currentNewlineIdx = beforeChars.lastIndex(of: "\n") {
+        if let currentNewlineIdx = beforeChars.lastIndex(where: { $0.isNewline }) {
             let column = beforeChars.count - (currentNewlineIdx + 1)
             let prevLineStart: Int
             if currentNewlineIdx > 0,
-               let prevNewlineIdx = beforeChars[0..<currentNewlineIdx].lastIndex(of: "\n") {
+               let prevNewlineIdx = beforeChars[0..<currentNewlineIdx].lastIndex(where: { $0.isNewline }) {
                 prevLineStart = prevNewlineIdx + 1
             } else {
                 prevLineStart = 0
@@ -54,9 +54,9 @@ public enum TrackpadLineNavigator {
         let beforeChars = Array(beforeCursor)
         let afterChars = Array(afterCursor)
 
-        if let nextNewlineIdx = afterChars.firstIndex(of: "\n") {
+        if let nextNewlineIdx = afterChars.firstIndex(where: { $0.isNewline }) {
             let column: Int
-            if let currentNewlineIdx = beforeChars.lastIndex(of: "\n") {
+            if let currentNewlineIdx = beforeChars.lastIndex(where: { $0.isNewline }) {
                 column = beforeChars.count - (currentNewlineIdx + 1)
             } else {
                 column = beforeChars.count
@@ -65,7 +65,7 @@ public enum TrackpadLineNavigator {
             let nextLineStart = nextNewlineIdx + 1
             let nextLineEnd: Int
             if nextLineStart < afterChars.count,
-               let followingNewlineIdx = afterChars[nextLineStart...].firstIndex(of: "\n") {
+               let followingNewlineIdx = afterChars[nextLineStart...].firstIndex(where: { $0.isNewline }) {
                 nextLineEnd = followingNewlineIdx
             } else {
                 nextLineEnd = afterChars.count
@@ -92,6 +92,9 @@ public enum TrackpadLineNavigator {
     }
 
     private static func visualWidthUnits(for character: Character) -> Double {
+        if character.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation }) {
+            return 2.0
+        }
         guard let scalar = character.unicodeScalars.first else { return 1.0 }
         if scalar.isASCII {
             return 1.0

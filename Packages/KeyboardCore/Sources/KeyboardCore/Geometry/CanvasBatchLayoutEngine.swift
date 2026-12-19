@@ -108,8 +108,11 @@ public enum CanvasBatchLayoutEngine {
                 return lhs.y < rhs.y
             }
             let firstFrame = result[sorted.first!].frame.clamped()
-            let lastFrame = result[sorted.last!].frame.clamped()
-            let totalSpan = (lastFrame.x + lastFrame.width) - firstFrame.x
+            let maxRight = sorted.map {
+                let f = result[$0].frame.clamped()
+                return f.x + f.width
+            }.max() ?? (firstFrame.x + firstFrame.width)
+            let totalSpan = maxRight - firstFrame.x
             let sumWidths = sorted.reduce(0.0) { $0 + result[$1].frame.clamped().width }
             let gap = (totalSpan - sumWidths) / Double(sorted.count - 1)
 
@@ -131,8 +134,11 @@ public enum CanvasBatchLayoutEngine {
                 return lhs.x < rhs.x
             }
             let firstFrame = result[sorted.first!].frame.clamped()
-            let lastFrame = result[sorted.last!].frame.clamped()
-            let totalSpan = (lastFrame.y + lastFrame.height) - firstFrame.y
+            let maxBottom = sorted.map {
+                let f = result[$0].frame.clamped()
+                return f.y + f.height
+            }.max() ?? (firstFrame.y + firstFrame.height)
+            let totalSpan = maxBottom - firstFrame.y
             let sumHeights = sorted.reduce(0.0) { $0 + result[$1].frame.clamped().height }
             let gap = (totalSpan - sumHeights) / Double(sorted.count - 1)
 

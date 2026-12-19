@@ -98,12 +98,13 @@ final class V11AppStoresTests: XCTestCase {
 
         let merged = ToolbarItemSpec.mergedWithAllKinds(legacy)
         XCTAssertEqual(merged.count, ToolbarItemKind.allCases.count)
-        XCTAssertEqual(merged.count, 12)
+        XCTAssertEqual(merged.count, 13)
         XCTAssertEqual(merged.first { $0.kind == .switchPreset }?.isEnabled, false)
         XCTAssertEqual(merged.first { $0.kind == .pasteClipboard }?.isEnabled, false)
         XCTAssertEqual(merged.first { $0.kind == .toggleLanguage }?.isEnabled, true)
         XCTAssertTrue(merged.contains { $0.kind == .oneHandedMode })
         XCTAssertTrue(merged.contains { $0.kind == .snippets })
         XCTAssertTrue(merged.contains { $0.kind == .clipboardHistory })
+        XCTAssertTrue(merged.contains { $0.kind == .trackpad })
     }
 }

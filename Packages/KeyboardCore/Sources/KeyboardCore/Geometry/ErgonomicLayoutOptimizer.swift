@@ -15,9 +15,10 @@ public enum ErgonomicLayoutOptimizer {
         heatmap: PresetTouchHeatmap
     ) -> (keys: [CanvasKeySpec], adjustedCount: Int) {
         let statsByKey = Dictionary(
-            uniqueKeysWithValues: heatmap.stats
+            heatmap.stats
                 .filter { $0.layerId == layerId }
-                .map { ($0.keyId, $0) }
+                .map { ($0.keyId, $0) },
+            uniquingKeysWith: { first, _ in first }
         )
         guard !statsByKey.isEmpty else {
             return (keys, 0)
@@ -45,13 +46,13 @@ public enum ErgonomicLayoutOptimizer {
             let cappedShiftX = min(max(rawShiftX, -maxNormalizedShift), maxNormalizedShift)
             let cappedShiftY = min(max(rawShiftY, -maxNormalizedShift), maxNormalizedShift)
 
-            let baselineOverlaps = CanvasAlignmentEngine.evaluate(
+            let baselineOverlapSet = Set(CanvasAlignmentEngine.evaluate(
                 movingKeyID: key.id,
                 proposedFrame: originalFrame,
                 otherKeys: result,
                 canvasSize: referenceCanvas,
                 magneticSnapEnabled: false
-            ).overlappingKeyIDs.count
+            ).overlappingKeyIDs)
 
             var scale = 1.0
             var acceptedFrame: NormalizedRect?
@@ -69,15 +70,15 @@ public enum ErgonomicLayoutOptimizer {
                     break
                 }
 
-                let newOverlaps = CanvasAlignmentEngine.evaluate(
+                let newOverlapSet = Set(CanvasAlignmentEngine.evaluate(
                     movingKeyID: key.id,
                     proposedFrame: candidate,
                     otherKeys: result,
                     canvasSize: referenceCanvas,
                     magneticSnapEnabled: false
-                ).overlappingKeyIDs.count
+                ).overlappingKeyIDs)
 
-                if newOverlaps <= baselineOverlaps {
+                if newOverlapSet.isSubset(of: baselineOverlapSet) {
                     acceptedFrame = candidate
                     break
                 }

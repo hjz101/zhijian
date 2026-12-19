@@ -31,6 +31,7 @@ enum KeycapTextureTarget: Equatable, Sendable {
     case globalNormal(isDark: Bool)
     case globalSpecial(isDark: Bool)
     case selectedKey
+    case key(id: UUID, layer: LayerId)
 }
 
 /// Errors raised while importing and compressing a custom background or keycap texture image.
@@ -564,8 +565,8 @@ final class EditorViewModel {
         let compressedJPEG = try await Task.detached(priority: .userInitiated) {
             try Self.downsampleAndEncodeJPEG(
                 from: imageData,
-                maxSizes: [maxBackgroundPixelSize, 960, 720],
-                maxBytes: maxBackgroundBytes
+                maxSizes: [Self.maxBackgroundPixelSize, 960, 720],
+                maxBytes: Self.maxBackgroundBytes
             )
         }.value
         let side = forLight ? "light" : "dark"
@@ -629,6 +630,17 @@ final class EditorViewModel {
                 override.textureAssetName = assetName
                 key.styleOverride = override
             }
+        case let .key(id, layer):
+            guard var keys = draft.layers[layer]?.keys,
+                  let idx = keys.firstIndex(where: { $0.id == id }) else {
+                return
+            }
+            pushUndoSnapshot(draft)
+            var override = keys[idx].styleOverride ?? KeyStyleOverride()
+            override.textureAssetName = assetName
+            keys[idx].styleOverride = override
+            keys[idx] = keys[idx].sanitized()
+            draft.layers[layer]?.keys = keys
         }
     }
 

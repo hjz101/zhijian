@@ -2,7 +2,7 @@ import Foundation
 import KeyboardCore
 import Testing
 import UIKit
-@testable import FreeKey
+@testable import FreeKeyApp
 
 @MainActor
 struct V14AppIntegrationTests {
@@ -50,7 +50,7 @@ struct V14AppIntegrationTests {
         #expect(store.presets.count == initialCount)
 
         let mergeSummary = try store.restoreFullBackup(from: exportResult.url, mode: .merge)
-        #expect(mergeSummary.mode == .merge)
+        #expect(mergeSummary.importedPresets == 1)
         #expect(store.presets.count == initialCount + 1)
 
         // Create an extra local preset, then test Replace All restores exact backup count.
@@ -58,7 +58,7 @@ struct V14AppIntegrationTests {
         #expect(store.presets.count == initialCount + 2)
 
         let replaceSummary = try store.restoreFullBackup(from: exportResult.url, mode: .replaceAll)
-        #expect(replaceSummary.mode == .replaceAll)
+        #expect(replaceSummary.importedPresets == initialCount + 1)
         #expect(store.presets.count == initialCount + 1)
     }
 

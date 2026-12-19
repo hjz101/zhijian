@@ -80,6 +80,7 @@ private struct BackupSchemaProbe: Decodable {
 /// Validates 100% of archive contents in a temporary staging directory before mutating live App Group storage.
 public enum FullBackupCodec: Sendable {
     public static let currentBackupVersion = 1
+    public static let maxEntryCount = 10_000
     public static let maxBackupBytes: UInt64 = 60 * 1024 * 1024
     public static let maxAssetBytes: UInt64 = 1 * 1024 * 1024
     public static let maxRimePackBytes: UInt64 = 30 * 1024 * 1024
@@ -105,26 +106,26 @@ public enum FullBackupCodec: Sendable {
 
         for summary in index.entries {
             guard let preset = presetStore.loadPreset(id: summary.id) else { continue }
+            let cleanPreset = preset.sanitized()
             var assets: [String: Data] = [:]
+            let referencedNames = referencedAssetNames(in: cleanPreset)
             let assetsDir = rootDirectory
                 .appendingPathComponent("presets/\(summary.id.uuidString)/assets", isDirectory: true)
-            if let assetFiles = try? fm.contentsOfDirectory(at: assetsDir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
-                for fileURL in assetFiles.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                    let name = fileURL.lastPathComponent
-                    guard PresetPackageCodec.isSafeAssetName(name),
-                          let isReg = (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile,
-                          isReg,
-                          let data = try? Data(contentsOf: fileURL) else {
-                        continue
-                    }
-                    guard UInt64(data.count) <= maxAssetBytes else {
-                        throw FullBackupError.assetTooLarge
-                    }
-                    try addBytes(&totalBytes, delta: UInt64(data.count), limit: maxBackupBytes)
-                    assets[name] = data
+            for name in referencedNames.sorted() {
+                guard PresetPackageCodec.isSafeAssetName(name) else { continue }
+                let fileURL = assetsDir.appendingPathComponent(name, isDirectory: false)
+                guard let isReg = (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile,
+                      isReg,
+                      let data = try? Data(contentsOf: fileURL) else {
+                    continue
                 }
+                guard UInt64(data.count) <= maxAssetBytes else {
+                    throw FullBackupError.assetTooLarge
+                }
+                try addBytes(&totalBytes, delta: UInt64(data.count), limit: maxBackupBytes)
+                assets[name] = data
             }
-            loadedPresets.append((preset: preset.sanitized(), assets: assets))
+            loadedPresets.append((preset: cleanPreset, assets: assets))
         }
 
         let snippets = snippetStore.loadAll()
@@ -297,7 +298,7 @@ public enum FullBackupCodec: Sendable {
         var phrasesData: Data?
         var rimeIndexData: Data?
         var presetJSONByID: [UUID: Data] = [:]
-        var presetAssetsByID: [UUID: [String: Data]] = [:]
+        var stagedPresetAssetsByID: [UUID: [String: URL]] = [:]
         var stagedRimePackIDs: Set<UUID> = []
 
         for entry in archive where entry.type == .file {
@@ -354,7 +355,12 @@ public enum FullBackupCodec: Sendable {
             } else if isPresetAsset,
                       let presetID = UUID(uuidString: components[1]),
                       PresetPackageCodec.isSafeAssetName(components[3]) {
-                presetAssetsByID[presetID, default: [:]][components[3]] = entryData
+                let assetFile = stagingDir
+                    .appendingPathComponent("preset_assets/\(presetID.uuidString)", isDirectory: true)
+                    .appendingPathComponent(components[3], isDirectory: false)
+                try fm.createDirectory(at: assetFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try entryData.write(to: assetFile, options: .atomic)
+                stagedPresetAssetsByID[presetID, default: [:]][components[3]] = assetFile
             } else if let packID = rimePackID {
                 let relSubpath = components.dropFirst(2).joined(separator: "/")
                 guard isSafeRelativeArchivePath(relSubpath) else {
@@ -421,6 +427,9 @@ public enum FullBackupCodec: Sendable {
             } catch {
                 throw FullBackupError.corruptArchive
             }
+            guard decoded.id == presetID else {
+                throw FullBackupError.corruptArchive
+            }
             validatedPresets.append(decoded)
         }
 
@@ -453,6 +462,8 @@ public enum FullBackupCodec: Sendable {
             } catch {
                 throw FullBackupError.corruptArchive
             }
+        } else if manifest.includesRimePacks {
+            throw FullBackupError.corruptArchive
         } else {
             validatedRimeIndex = nil
         }
@@ -468,7 +479,7 @@ public enum FullBackupCodec: Sendable {
         case .merge:
             var importedPresets = 0
             for preset in validatedPresets {
-                let assets = presetAssetsByID[preset.id] ?? [:]
+                let assets = try loadStagedAssets(stagedPresetAssetsByID[preset.id] ?? [:])
                 if let existing = presetStore.loadPreset(id: preset.id) {
                     if existing == preset {
                         continue
@@ -538,59 +549,111 @@ public enum FullBackupCodec: Sendable {
 
         case .replaceAll:
             let previousSequence = presetStore.loadIndex()?.applySequence ?? 0
-            let presetsDir = rootDirectory.appendingPathComponent("presets", isDirectory: true)
-            if fm.fileExists(atPath: presetsDir.path) {
-                try fm.removeItem(at: presetsDir)
-            }
-            let indexFile = rootDirectory.appendingPathComponent("library_index.json", isDirectory: false)
-            if fm.fileExists(atPath: indexFile.path) {
-                try fm.removeItem(at: indexFile)
+            // Build complete replacement workspace on the same volume before touching live files.
+            let nextStageDir = rootDirectory.appendingPathComponent(".restore-next-\(UUID().uuidString)", isDirectory: true)
+            let rollbackDir = rootDirectory.appendingPathComponent(".restore-rollback-\(UUID().uuidString)", isDirectory: true)
+            try fm.createDirectory(at: nextStageDir, withIntermediateDirectories: true)
+            defer {
+                try? fm.removeItem(at: nextStageDir)
+                try? fm.removeItem(at: rollbackDir)
             }
 
+            let stagedPresetStore = PresetLibraryStore(rootDirectory: nextStageDir)
+            let stagedSnippetStore = SnippetStore(rootDirectory: nextStageDir)
+            let stagedPhraseStore = CustomPhraseStore(rootDirectory: nextStageDir)
+            let stagedRimeStore = RimePackStore(rootDirectory: nextStageDir)
+
+            try fm.createDirectory(at: nextStageDir.appendingPathComponent("presets", isDirectory: true), withIntermediateDirectories: true)
             for preset in validatedPresets {
-                let assets = presetAssetsByID[preset.id] ?? [:]
-                try presetStore.savePreset(preset, assets: assets)
+                let assets = try loadStagedAssets(stagedPresetAssetsByID[preset.id] ?? [:])
+                try stagedPresetStore.savePreset(preset, assets: assets)
             }
 
             // Bump applySequence so Keyboard Extension detects the restored workspace immediately.
-            let targetAppliedID: UUID? = {
+            let targetAppliedID: UUID = {
                 if let wanted = backupIndex?.appliedPresetId, validatedPresets.contains(where: { $0.id == wanted }) {
                     return wanted
                 }
-                return validatedPresets.first?.id
+                return validatedPresets.first?.id ?? UUID()
             }()
-            if let targetAppliedID {
-                let newIndex = PresetLibraryIndex(
-                    appliedPresetId: targetAppliedID,
-                    applySequence: max(previousSequence, backupIndex?.applySequence ?? 0) &+ 1,
-                    entries: validatedPresets.map { PresetSummary(id: $0.id, name: $0.name, updatedAt: $0.updatedAt) }
-                )
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.sortedKeys]
-                let indexData = try encoder.encode(newIndex)
-                try indexData.write(to: indexFile, options: .atomic)
-            }
+            let newIndex = PresetLibraryIndex(
+                appliedPresetId: targetAppliedID,
+                applySequence: max(previousSequence, backupIndex?.applySequence ?? 0) &+ 1,
+                entries: validatedPresets.map { PresetSummary(id: $0.id, name: $0.name, updatedAt: $0.updatedAt) }
+            )
+            let indexEncoder = JSONEncoder()
+            indexEncoder.outputFormatting = [.sortedKeys]
+            let stagedIndexData = try indexEncoder.encode(newIndex)
+            try stagedIndexData.write(
+                to: nextStageDir.appendingPathComponent("library_index.json", isDirectory: false),
+                options: .atomic
+            )
 
-            try snippetStore.saveAll(validatedSnippets)
-            try phraseStore.saveAll(validatedPhrases)
+            try stagedSnippetStore.saveAll(validatedSnippets)
+            try stagedPhraseStore.saveAll(validatedPhrases)
 
             var importedRimePacks = 0
             if manifest.includesRimePacks, let validatedRimeIndex {
-                let existingPacks = rimeStore.loadIndex().packs
-                for oldPack in existingPacks {
-                    _ = try? rimeStore.deletePack(id: oldPack.id)
-                }
+                try fm.createDirectory(at: stagedRimeStore.rimeCustomDirectory, withIntermediateDirectories: true)
                 for summary in validatedRimeIndex.packs where stagedRimePackIDs.contains(summary.id) {
                     let stagedPackDir = stagingDir.appendingPathComponent("rime_packs/\(summary.id.uuidString)", isDirectory: true)
-                    _ = try rimeStore.registerCompiledPack(summary, stagingDirectory: stagedPackDir)
+                    _ = try stagedRimeStore.registerCompiledPack(summary, stagingDirectory: stagedPackDir)
                     importedRimePacks += 1
                 }
                 if let activePack = validatedRimeIndex.activePackId, stagedRimePackIDs.contains(activePack) {
-                    _ = try? rimeStore.setActivePack(id: activePack)
+                    _ = try stagedRimeStore.setActivePack(id: activePack)
                 } else {
-                    _ = try? rimeStore.setActiveBuiltinSchema(validatedRimeIndex.activeBuiltinSchemaId)
+                    _ = try stagedRimeStore.setActiveBuiltinSchema(validatedRimeIndex.activeBuiltinSchemaId)
                 }
-                _ = try? rimeStore.setQuickSlots(validatedRimeIndex.quickSlots)
+                let safeQuickSlots = validatedRimeIndex.quickSlots.filter { slot in
+                    switch slot {
+                    case .builtin:
+                        return true
+                    case .external(let packId):
+                        return stagedRimePackIDs.contains(packId)
+                    }
+                }
+                if !safeQuickSlots.isEmpty {
+                    _ = try stagedRimeStore.setQuickSlots(safeQuickSlots)
+                }
+            }
+
+            // Swap staged items into rootDirectory with rollback on any error.
+            // Swap `presets` before `library_index.json` so concurrent readers never observe missing preset folders.
+            var managedNames = ["presets", "library_index.json", "snippets.json", "custom_phrases.json"]
+            if manifest.includesRimePacks {
+                managedNames.append("rime_custom")
+            }
+
+            try fm.createDirectory(at: rollbackDir, withIntermediateDirectories: true)
+            var swapped: [(name: String, hadOriginal: Bool)] = []
+            do {
+                for name in managedNames {
+                    let liveURL = rootDirectory.appendingPathComponent(name)
+                    let stagedURL = nextStageDir.appendingPathComponent(name)
+                    let backupURL = rollbackDir.appendingPathComponent(name)
+                    let hadOriginal = fm.fileExists(atPath: liveURL.path)
+                    if hadOriginal {
+                        try fm.moveItem(at: liveURL, to: backupURL)
+                    }
+                    swapped.append((name: name, hadOriginal: hadOriginal))
+                    if fm.fileExists(atPath: stagedURL.path) {
+                        try fm.moveItem(at: stagedURL, to: liveURL)
+                    }
+                }
+            } catch {
+                // Roll back in reverse order so live workspace remains intact.
+                for entry in swapped.reversed() {
+                    let liveURL = rootDirectory.appendingPathComponent(entry.name)
+                    let backupURL = rollbackDir.appendingPathComponent(entry.name)
+                    if fm.fileExists(atPath: liveURL.path) {
+                        try? fm.removeItem(at: liveURL)
+                    }
+                    if entry.hadOriginal && fm.fileExists(atPath: backupURL.path) {
+                        try? fm.moveItem(at: backupURL, to: liveURL)
+                    }
+                }
+                throw error
             }
 
             return RestoreSummary(
@@ -611,7 +674,12 @@ public enum FullBackupCodec: Sendable {
         } catch {
             throw FullBackupError.corruptArchive
         }
+        var entryCount = 0
         for entry in archive {
+            entryCount += 1
+            if entryCount > maxEntryCount {
+                throw FullBackupError.archiveTooLarge
+            }
             guard isSafeRelativeArchivePath(entry.path) else {
                 throw FullBackupError.pathTraversalDetected
             }
@@ -629,8 +697,41 @@ public enum FullBackupCodec: Sendable {
               !path.contains("\0") else {
             return false
         }
-        let components = path.split(separator: "/", omittingEmptySubsequences: false)
-        return !components.contains("..")
+        let normalized = path.hasSuffix("/") ? String(path.dropLast()) : path
+        guard !normalized.isEmpty else { return false }
+        let components = normalized.split(separator: "/", omittingEmptySubsequences: false)
+        return !components.contains { $0.isEmpty || $0 == "." || $0 == ".." }
+    }
+
+    private static func referencedAssetNames(in preset: KeyboardPreset) -> Set<String> {
+        var names: Set<String> = []
+        for palette in [preset.skin.light, preset.skin.dark] {
+            if case let .image(assetName, _, _, _) = palette.background, !assetName.isEmpty {
+                names.insert(assetName)
+            }
+            if let texture = palette.keyStyle.textureAssetName, !texture.isEmpty {
+                names.insert(texture)
+            }
+            if let texture = palette.specialKeyStyle.textureAssetName, !texture.isEmpty {
+                names.insert(texture)
+            }
+        }
+        for layer in preset.layers.values {
+            for key in layer.keys {
+                if let texture = key.styleOverride?.textureAssetName, !texture.isEmpty {
+                    names.insert(texture)
+                }
+            }
+        }
+        return names
+    }
+
+    private static func loadStagedAssets(_ map: [String: URL]) throws -> [String: Data] {
+        var loaded: [String: Data] = [:]
+        for (name, url) in map {
+            loaded[name] = try Data(contentsOf: url)
+        }
+        return loaded
     }
 
     private static func addBytes(
