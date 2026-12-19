@@ -155,6 +155,33 @@ public final class FreeCanvasKeyboardView: UIView {
         }
     }
 
+    public var isChineseActive: Bool = true {
+        didSet {
+            guard isChineseActive != oldValue else { return }
+            updateKeyLayers()
+        }
+    }
+
+    public var oneHandedMode: OneHandedMode = .off {
+        didSet {
+            guard oneHandedMode != oldValue else { return }
+            resetTouchesAndTimers()
+            setNeedsLayout()
+        }
+    }
+
+    public var snippets: [SnippetItem] = [] {
+        didSet {
+            snippetOverlay.configure(snippets: snippets, isDarkAppearance: isDarkAppearance)
+        }
+    }
+
+    public var clipboardEntries: [ClipboardEntry] = [] {
+        didSet {
+            clipboardOverlay.configure(entries: clipboardEntries, isDarkAppearance: isDarkAppearance)
+        }
+    }
+
     public var renderMode: RenderMode {
         didSet {
             applyRenderMode()
@@ -186,12 +213,21 @@ public final class FreeCanvasKeyboardView: UIView {
     }
     public var onSelectPreset: ((UUID) -> Void)?
     public var onCursorMove: ((Int) -> Void)?
+    public var onChangeOneHandedMode: ((OneHandedMode) -> Void)?
+    public var onCaptureClipboard: (() -> Void)?
+    public var onToggleClipboardPin: ((UUID) -> Void)?
+    public var onDeleteClipboardEntry: ((UUID) -> Void)?
+    public var onClearUnpinnedClipboard: (() -> Void)?
 
     public let topBarView = KeyboardTopBarView()
+    public let oneHandedSideRail = OneHandedSideRailView()
     public let presetSwitcherOverlay = PresetSwitcherOverlayView()
+    public let snippetOverlay = SnippetOverlayView()
+    public let clipboardOverlay = ClipboardOverlayView()
 
     /// Canvas bounds beneath the fixed top bar, in this view's coordinate space.
     public private(set) var keyAreaFrame: CGRect = .zero
+    public private(set) var effectiveOneHandedMode: OneHandedMode = .off
 
     private let backgroundGradientLayer = CAGradientLayer()
     private let backgroundImageView = UIImageView()
@@ -249,6 +285,7 @@ public final class FreeCanvasKeyboardView: UIView {
         isChineseActive: Bool,
         hasMoreCandidates: Bool = false
     ) {
+        self.isChineseActive = isChineseActive
         topBarView.updateComposition(
             preedit: preedit,
             candidates: candidates,
@@ -262,6 +299,10 @@ public final class FreeCanvasKeyboardView: UIView {
     }
 
     public func setPresetSwitcherVisible(_ visible: Bool) {
+        if visible {
+            snippetOverlay.isHidden = true
+            clipboardOverlay.isHidden = true
+        }
         presetSwitcherOverlay.configure(
             presets: availablePresets,
             activePresetID: preset.id,
@@ -279,8 +320,35 @@ public final class FreeCanvasKeyboardView: UIView {
         setPresetSwitcherVisible(presetSwitcherOverlay.isHidden)
     }
 
+    public func presentSnippetOverlay() {
+        presetSwitcherOverlay.isHidden = true
+        clipboardOverlay.isHidden = true
+        snippetOverlay.configure(snippets: snippets, isDarkAppearance: isDarkAppearance)
+        snippetOverlay.isHidden = false
+        bringSubviewToFront(snippetOverlay)
+        resetTouchesAndTimers()
+        setNeedsLayout()
+    }
+
+    public func presentClipboardOverlay() {
+        presetSwitcherOverlay.isHidden = true
+        snippetOverlay.isHidden = true
+        clipboardOverlay.configure(entries: clipboardEntries, isDarkAppearance: isDarkAppearance)
+        clipboardOverlay.isHidden = false
+        bringSubviewToFront(clipboardOverlay)
+        resetTouchesAndTimers()
+        setNeedsLayout()
+    }
+
+    public func dismissAllOverlays() {
+        presetSwitcherOverlay.isHidden = true
+        snippetOverlay.isHidden = true
+        clipboardOverlay.isHidden = true
+    }
+
     public func handleMemoryWarning() {
         BackgroundImageCache.purgeIfInitialized()
+        KeySoundPlayer.disposeIfInitialized()
     }
 
     public override func willMove(toWindow newWindow: UIWindow?) {
@@ -294,26 +362,49 @@ public final class FreeCanvasKeyboardView: UIView {
         super.layoutSubviews()
         let topHeight = min(CGFloat(preset.canvas.topBarHeight), max(0, bounds.height))
         topBarView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: topHeight)
-        keyAreaFrame = CGRect(x: 0, y: topHeight, width: bounds.width, height: max(0, bounds.height - topHeight))
+
+        let requestedMode: OneHandedMode = (renderMode == .interactive) ? oneHandedMode : .off
+        let layout = OneHandedLayoutCalculator.layout(
+            bounds: bounds,
+            topBarHeight: topHeight,
+            requestedMode: requestedMode
+        )
+        effectiveOneHandedMode = layout.effectiveMode
+        keyAreaFrame = layout.keyAreaFrame
+
+        if let railFrame = layout.sideRailFrame {
+            oneHandedSideRail.isHidden = false
+            oneHandedSideRail.frame = railFrame
+            oneHandedSideRail.configure(mode: layout.effectiveMode, isDarkAppearance: isDarkAppearance)
+        } else {
+            oneHandedSideRail.isHidden = true
+        }
 
         backgroundGradientLayer.frame = bounds
         backgroundImageView.frame = bounds
         backgroundDimView.frame = bounds
         canvasContainerView.frame = keyAreaFrame
         presetSwitcherOverlay.frame = bounds
+        snippetOverlay.frame = bounds
+        clipboardOverlay.frame = bounds
 
         syncBackground(force: false)
         updateKeyLayers()
     }
 
+    private var hasVisibleOverlay: Bool {
+        !presetSwitcherOverlay.isHidden || !snippetOverlay.isHidden || !clipboardOverlay.isHidden
+    }
+
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard renderMode == .interactive, presetSwitcherOverlay.isHidden else { return }
+        guard renderMode == .interactive, !hasVisibleOverlay else { return }
 
         let keys = activeLayerKeys
         let canvasSize = canvasContainerView.bounds.size
         for touch in touches {
             let pointInSelf = touch.location(in: self)
             guard !topBarView.frame.contains(pointInSelf) else { continue }
+            if !oneHandedSideRail.isHidden && oneHandedSideRail.frame.contains(pointInSelf) { continue }
             let point = touch.location(in: canvasContainerView)
             let touchID = ObjectIdentifier(touch)
             let events = touchTracker.touchBegan(
@@ -330,7 +421,7 @@ public final class FreeCanvasKeyboardView: UIView {
     }
 
     public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard renderMode == .interactive, presetSwitcherOverlay.isHidden else { return }
+        guard renderMode == .interactive, !hasVisibleOverlay else { return }
 
         for touch in touches {
             let point = touch.location(in: canvasContainerView)
@@ -369,8 +460,21 @@ public final class FreeCanvasKeyboardView: UIView {
         isDarkAppearance ? preset.skin.dark : preset.skin.light
     }
 
-    private var activeLayerKeys: [CanvasKeySpec] {
+    private var rawActiveLayerKeys: [CanvasKeySpec] {
         preset.layers[activeLayer]?.keys ?? preset.layers[.main]?.keys ?? []
+    }
+
+    private var activeLayerKeys: [CanvasKeySpec] {
+        let raw = rawActiveLayerKeys
+        // Keep the original globe key intact in editor preview so users can inspect/reposition it.
+        guard renderMode == .interactive else { return raw }
+        return EffectiveKeyMapper.effectiveKeys(
+            for: raw,
+            layer: activeLayer,
+            needsInputModeSwitchKey: needsInputModeSwitchKey,
+            autoHideRedundantGlobe: preset.canvas.autoHideRedundantGlobe,
+            isChineseActive: isChineseActive
+        )
     }
 
     private func setupSubviews() {
@@ -397,6 +501,16 @@ public final class FreeCanvasKeyboardView: UIView {
         topBarView.onRequestMoreCandidates = onRequestMoreCandidates
         addSubview(topBarView)
 
+        oneHandedSideRail.onExpand = { [weak self] in
+            self?.onChangeOneHandedMode?(.off)
+        }
+        oneHandedSideRail.onFlipSide = { [weak self] in
+            guard let self else { return }
+            let flipped: OneHandedMode = (self.effectiveOneHandedMode == .right) ? .left : .right
+            self.onChangeOneHandedMode?(flipped)
+        }
+        addSubview(oneHandedSideRail)
+
         addSubview(keyPreviewPopup)
 
         presetSwitcherOverlay.onSelectPreset = { [weak self] id in
@@ -406,6 +520,34 @@ public final class FreeCanvasKeyboardView: UIView {
             self?.setPresetSwitcherVisible(false)
         }
         addSubview(presetSwitcherOverlay)
+
+        snippetOverlay.onSelectSnippet = { [weak self] snippet in
+            self?.emitKeyAction(.insertText(snippet.content))
+        }
+        snippetOverlay.onDismiss = { [weak self] in
+            self?.snippetOverlay.isHidden = true
+        }
+        addSubview(snippetOverlay)
+
+        clipboardOverlay.onSelectEntry = { [weak self] entry in
+            self?.emitKeyAction(.insertText(entry.text))
+        }
+        clipboardOverlay.onCaptureClipboard = { [weak self] in
+            self?.onCaptureClipboard?()
+        }
+        clipboardOverlay.onTogglePin = { [weak self] id in
+            self?.onToggleClipboardPin?(id)
+        }
+        clipboardOverlay.onDeleteEntry = { [weak self] id in
+            self?.onDeleteClipboardEntry?(id)
+        }
+        clipboardOverlay.onClearUnpinned = { [weak self] in
+            self?.onClearUnpinnedClipboard?()
+        }
+        clipboardOverlay.onDismiss = { [weak self] in
+            self?.clipboardOverlay.isHidden = true
+        }
+        addSubview(clipboardOverlay)
     }
 
     private func applyRenderMode() {
@@ -414,7 +556,7 @@ public final class FreeCanvasKeyboardView: UIView {
         isMultipleTouchEnabled = interactive
         if !interactive {
             resetTouchesAndTimers()
-            presetSwitcherOverlay.isHidden = true
+            dismissAllOverlays()
         }
     }
 
@@ -431,6 +573,8 @@ public final class FreeCanvasKeyboardView: UIView {
             activePresetID: preset.id,
             isDarkAppearance: isDarkAppearance
         )
+        snippetOverlay.configure(snippets: snippets, isDarkAppearance: isDarkAppearance)
+        clipboardOverlay.configure(entries: clipboardEntries, isDarkAppearance: isDarkAppearance)
     }
 
     private func syncBackground(force: Bool) {
@@ -701,8 +845,23 @@ public final class FreeCanvasKeyboardView: UIView {
     }
 
     private func emitKeyAction(_ action: KeyAction) {
-        if action == .switchPreset {
+        switch action {
+        case .switchPreset:
             togglePresetSwitcher()
+        case .openSnippets:
+            if snippetOverlay.isHidden {
+                presentSnippetOverlay()
+            } else {
+                dismissAllOverlays()
+            }
+        case .openClipboardHistory:
+            if clipboardOverlay.isHidden {
+                presentClipboardOverlay()
+            } else {
+                dismissAllOverlays()
+            }
+        default:
+            break
         }
         onKeyAction?(action)
     }
@@ -741,7 +900,7 @@ public final class FreeCanvasKeyboardView: UIView {
         switch action {
         case .character, .insertText, .space:
             return false
-        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard:
+        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard, .toggleOneHanded, .openSnippets, .openClipboardHistory:
             return true
         }
     }

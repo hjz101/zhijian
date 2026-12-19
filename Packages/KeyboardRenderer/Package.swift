@@ -35,6 +35,9 @@ let package = Package(
                 "KeyboardRendererCore",
                 .product(name: "KeyboardCore", package: "KeyboardCore"),
                 .product(name: "InputEngine", package: "InputEngine"),
+            ],
+            resources: [
+                .process("Resources"),
             ]
         ),
         .testTarget(

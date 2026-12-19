@@ -520,7 +520,7 @@ public final class KeyboardTopBarView: UIView, UIScrollViewDelegate {
 /// Disables iOS 26 automatic Liquid Glass soft-blur scroll edge effects, which otherwise
 /// blur the entire 38 pt candidate strip and compact overlay list.
 @MainActor
-private func disableScrollEdgeEffects(on scrollView: UIScrollView) {
+func disableScrollEdgeEffects(on scrollView: UIScrollView) {
     scrollView.contentInsetAdjustmentBehavior = .never
     scrollView.topEdgeEffect.isHidden = true
     scrollView.bottomEdgeEffect.isHidden = true
