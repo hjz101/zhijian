@@ -1,4 +1,6 @@
+import AudioToolbox
 import KeyboardCore
+import KeyboardRenderer
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -176,6 +178,35 @@ struct SkinInspectorPanel: View {
                             }
                         )
                     )
+
+                    if viewModel.draft.skin.feedback.soundEnabled {
+                        HStack(spacing: 10) {
+                            Picker(
+                                "按键音色",
+                                selection: Binding(
+                                    get: { viewModel.draft.skin.feedback.soundProfile },
+                                    set: { profile in
+                                        viewModel.mutateDraft { $0.skin.feedback.soundProfile = profile }
+                                    }
+                                )
+                            ) {
+                                ForEach(FeedbackConfig.SoundProfile.allCases, id: \.self) { profile in
+                                    Text(soundProfileTitle(profile)).tag(profile)
+                                }
+                            }
+                            .pickerStyle(.menu)
+
+                            Spacer()
+
+                            Button {
+                                auditionSound(viewModel.draft.skin.feedback.soundProfile)
+                            } label: {
+                                Label("试听", systemImage: "speaker.wave.2")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
                 }
                 .padding(.vertical, 4)
             }
@@ -424,6 +455,29 @@ struct SkinInspectorPanel: View {
                     }
                 }
             )
+        }
+    }
+
+    private func soundProfileTitle(_ profile: FeedbackConfig.SoundProfile) -> String {
+        switch profile {
+        case .system:
+            return "系统默认"
+        case .mechanicalClick:
+            return "清脆青轴"
+        case .mechanicalThock:
+            return "麻将闷响"
+        case .typewriter:
+            return "老式打字机"
+        case .softPop:
+            return "轻柔水滴"
+        }
+    }
+
+    private func auditionSound(_ profile: FeedbackConfig.SoundProfile) {
+        if profile == .system {
+            AudioServicesPlaySystemSound(1104)
+        } else {
+            KeySoundPlayer.shared.play(profile)
         }
     }
 }

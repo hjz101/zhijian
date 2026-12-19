@@ -37,20 +37,55 @@ final class LiveTestSession {
     }
 
     func start() {
+        start(forceBundled: false)
+    }
+
+    private func start(forceBundled: Bool) {
         guard engine == nil, warmupTask == nil else { return }
-        guard let sharedDataDir = Bundle.main.builtInPlugInsURL?
-            .appendingPathComponent("FreeKeyExtension.appex/RimeData", isDirectory: true),
-              FileManager.default.fileExists(atPath: sharedDataDir.appendingPathComponent("default.yaml").path) else {
+        let fm = FileManager.default
+        let bundledDir = Bundle.main.builtInPlugInsURL?
+            .appendingPathComponent("FreeKeyExtension.appex/RimeData", isDirectory: true)
+
+        var selectedDir: URL?
+        var selectedSchema = "freekey_pinyin"
+        var selectedPackName: String?
+        var usingExternal = false
+
+        if !forceBundled {
+            let packStore = RimePackStore(rootDirectory: PresetGalleryStore.defaultStorageRootURL())
+            let index = packStore.loadIndex()
+            if let activeID = index.activePackId,
+               let summary = index.packs.first(where: { $0.id == activeID }) {
+                let packDir = packStore.packDirectory(id: activeID)
+                if fm.fileExists(atPath: packDir.appendingPathComponent("default.yaml").path),
+                   summary.compiledSizeBytes <= RimePackStore.maxCompiledPackBytes {
+                    selectedDir = packDir
+                    selectedSchema = summary.schemaId
+                    selectedPackName = summary.name
+                    usingExternal = true
+                }
+            }
+        }
+
+        if selectedDir == nil,
+           let bundledDir,
+           fm.fileExists(atPath: bundledDir.appendingPathComponent("default.yaml").path) {
+            selectedDir = bundledDir
+            selectedSchema = "freekey_pinyin"
+            usingExternal = false
+        }
+
+        guard let sharedDataDir = selectedDir else {
             warmupFailed = true
             statusText = "未找到内置拼音词库，当前为直输模式"
             return
         }
 
-        statusText = "正在加载拼音引擎…"
+        statusText = usingExternal ? "正在加载外部词库「\(selectedPackName ?? selectedSchema)」…" : "正在加载拼音引擎…"
         let config = RimeEngineConfiguration(
             sharedDataDir: sharedDataDir,
             userDataDir: tempUserDataDir,
-            schemaId: "freekey_pinyin",
+            schemaId: selectedSchema,
             isEphemeral: true
         )
         let newEngine = RimeInputEngine(configuration: config)
@@ -65,15 +100,27 @@ final class LiveTestSession {
                 try await newEngine.prepareIfNeeded()
                 guard !Task.isCancelled else { return }
                 self.isEngineReady = true
-                self.statusText = "临时拼音引擎已就绪（不影响系统词库）"
+                if usingExternal {
+                    self.statusText = "外部词库「\(selectedPackName ?? selectedSchema)」已就绪（试打不影响系统词库）"
+                } else {
+                    self.statusText = "临时拼音引擎已就绪（不影响系统词库）"
+                }
                 self.drainPendingActions()
+                self.warmupTask = nil
             } catch {
                 guard !Task.isCancelled else { return }
-                self.warmupFailed = true
-                self.statusText = "拼音引擎加载失败，当前为直输模式"
-                self.drainPendingActionsAsDirectFallback()
+                self.warmupTask = nil
+                if usingExternal {
+                    self.coordinator = nil
+                    self.engine = nil
+                    self.isEngineReady = false
+                    self.start(forceBundled: true)
+                } else {
+                    self.warmupFailed = true
+                    self.statusText = "拼音引擎加载失败，当前为直输模式"
+                    self.drainPendingActionsAsDirectFallback()
+                }
             }
-            self.warmupTask = nil
         }
     }
 

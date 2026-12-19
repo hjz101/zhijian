@@ -29,7 +29,7 @@ final class PresetGalleryStore {
         self.init(libraryStore: PresetLibraryStore(rootDirectory: Self.defaultStorageRootURL()))
     }
 
-    private static func defaultStorageRootURL() -> URL {
+    static func defaultStorageRootURL() -> URL {
         if let groupURL = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroupIdentifier
         ) {

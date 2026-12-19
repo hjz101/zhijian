@@ -81,20 +81,41 @@ struct CanvasInspectorPanel: View {
                     ) { radius in
                         viewModel.mutateDraft(recordUndo: false) { $0.canvas.snapGapRadius = radius }
                     }
+
+                    Toggle(
+                        isOn: Binding(
+                            get: { viewModel.draft.canvas.autoHideRedundantGlobe },
+                            set: { enabled in
+                                viewModel.mutateDraft { $0.canvas.autoHideRedundantGlobe = enabled }
+                            }
+                        )
+                    ) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("全面屏自动隐藏重复 🌐 键")
+                                .font(.subheadline)
+                            Text("在 Face ID 机型自动替换为逗号/顿号/00，减少底栏双地球键")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 .padding(.vertical, 4)
             }
 
             GroupBox("顶栏快捷按钮") {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(viewModel.draft.canvas.toolbarItems.enumerated()), id: \.element.id) { index, item in
+                    let mergedItems = ToolbarItemSpec.mergedWithAllKinds(viewModel.draft.canvas.toolbarItems)
+                    ForEach(mergedItems) { item in
                         Toggle(
                             isOn: Binding(
                                 get: { item.isEnabled },
                                 set: { enabled in
-                                    viewModel.mutateDraft {
-                                        guard $0.canvas.toolbarItems.indices.contains(index) else { return }
-                                        $0.canvas.toolbarItems[index].isEnabled = enabled
+                                    viewModel.mutateDraft { draft in
+                                        var updated = ToolbarItemSpec.mergedWithAllKinds(draft.canvas.toolbarItems)
+                                        if let idx = updated.firstIndex(where: { $0.kind == item.kind }) {
+                                            updated[idx].isEnabled = enabled
+                                        }
+                                        draft.canvas.toolbarItems = updated
                                     }
                                 }
                             )

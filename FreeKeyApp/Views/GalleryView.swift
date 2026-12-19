@@ -57,6 +57,42 @@ struct GalleryView: View {
                     }
                 }
 
+                Section("常用语与词库") {
+                    NavigationLink {
+                        SnippetsView()
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("常用语与 Prompt 模板")
+                                    .font(.subheadline.weight(.medium))
+                                Text("在键盘顶栏一键上屏，无需开启完全访问")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "text.quote")
+                                .foregroundStyle(.tint)
+                        }
+                    }
+
+                    NavigationLink {
+                        DictionaryManagerView()
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("词库管理（Rime）")
+                                    .font(.subheadline.weight(.medium))
+                                Text("内置 6.5 万词高频简体 · 支持导入 .zip / .dict.yaml")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "books.vertical")
+                                .foregroundStyle(.tint)
+                        }
+                    }
+                }
+
                 Section("我的方案（\(store.presets.count)）") {
                     ForEach(store.presets) { preset in
                         PresetCardRow(
