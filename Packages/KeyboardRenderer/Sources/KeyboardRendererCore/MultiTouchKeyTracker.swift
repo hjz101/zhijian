@@ -9,10 +9,12 @@ public enum TouchKeyEvent: Equatable, Sendable {
     case backspaceSwipeDeleteWord
     case backspaceSwipeUndo
     case previewChanged(keyID: UUID?, label: String?)
+    case longPressCandidatesChanged(keyID: UUID?, candidates: [String], selectedIndex: Int?)
 }
 
 /// Pure-Swift multi-touch state machine supporting two-thumb roll-over,
-/// vertical swipe actions, spacebar long-press cursor drag, and backspace repeat.
+/// 4-way swipe actions, long-press multi-candidate drag selection,
+/// spacebar long-press cursor drag, and backspace repeat/swipe.
 public final class MultiTouchKeyTracker {
     private struct ActiveTouch {
         let id: AnyHashable
@@ -23,6 +25,10 @@ public final class MultiTouchKeyTracker {
         var isCursorMode: Bool
         var isRepeatingBackspace: Bool
         var isBackspaceSwiping: Bool
+        var isLongPressCandidateMode: Bool
+        var longPressCandidates: [String]
+        var longPressSelectedIndex: Int
+        var longPressAnchorX: CGFloat
         var backspaceAnchorX: CGFloat
         var cursorAccumulatorX: CGFloat
         var currentPreviewLabel: String?
@@ -31,6 +37,7 @@ public final class MultiTouchKeyTracker {
     public let swipeThresholdPt: CGFloat
     public let cursorStepPt: CGFloat
     public let backspaceSwipeStepPt: CGFloat
+    public let candidateCellWidthPt: CGFloat
 
     private var activeTouches: [AnyHashable: ActiveTouch] = [:]
     private var pressOrder: [AnyHashable] = []
@@ -38,11 +45,13 @@ public final class MultiTouchKeyTracker {
     public init(
         swipeThresholdPt: CGFloat = 22.0,
         cursorStepPt: CGFloat = 10.0,
-        backspaceSwipeStepPt: CGFloat = 28.0
+        backspaceSwipeStepPt: CGFloat = 28.0,
+        candidateCellWidthPt: CGFloat = 38.0
     ) {
         self.swipeThresholdPt = (swipeThresholdPt.isFinite && swipeThresholdPt > 0) ? swipeThresholdPt : 22.0
         self.cursorStepPt = (cursorStepPt.isFinite && cursorStepPt > 0) ? cursorStepPt : 10.0
         self.backspaceSwipeStepPt = (backspaceSwipeStepPt.isFinite && backspaceSwipeStepPt > 0) ? backspaceSwipeStepPt : 28.0
+        self.candidateCellWidthPt = (candidateCellWidthPt.isFinite && candidateCellWidthPt > 0) ? candidateCellWidthPt : 38.0
     }
 
     /// IDs of keys currently held down by at least one active touch.
@@ -58,6 +67,27 @@ public final class MultiTouchKeyTracker {
     /// Returns `true` while the specified touch is actively dragging the text cursor.
     public func isInCursorMode(id: AnyHashable) -> Bool {
         activeTouches[id]?.isCursorMode ?? false
+    }
+
+    /// Returns `true` while the specified touch is selecting from a long-press candidate bubble.
+    public func isInLongPressCandidateMode(id: AnyHashable) -> Bool {
+        activeTouches[id]?.isLongPressCandidateMode ?? false
+    }
+
+    /// Returns `true` if ending `id` at `point` would resolve as a clean primary tap (no swipe, cursor, or long-press).
+    public func isCleanPrimaryTap(id: AnyHashable, at point: CGPoint) -> Bool {
+        guard let touch = activeTouches[id],
+              !touch.hasEmitted,
+              !touch.isCursorMode,
+              !touch.isRepeatingBackspace,
+              !touch.isBackspaceSwiping,
+              !touch.isLongPressCandidateMode else {
+            return false
+        }
+        let endPoint = (point.x.isFinite && point.y.isFinite) ? point : touch.lastPoint
+        let dx = endPoint.x - touch.startPoint.x
+        let dy = endPoint.y - touch.startPoint.y
+        return hypot(dx, dy) < swipeThresholdPt
     }
 
     /// Registers a new touch down on the key canvas.
@@ -90,7 +120,8 @@ public final class MultiTouchKeyTracker {
         for earlierID in pressOrder {
             guard var earlier = activeTouches[earlierID],
                   !earlier.hasEmitted,
-                  !earlier.isCursorMode else {
+                  !earlier.isCursorMode,
+                  !earlier.isLongPressCandidateMode else {
                 continue
             }
             let resolved = resolve(key: earlier.key, start: earlier.startPoint, end: earlier.lastPoint)
@@ -108,6 +139,10 @@ public final class MultiTouchKeyTracker {
             isCursorMode: false,
             isRepeatingBackspace: false,
             isBackspaceSwiping: false,
+            isLongPressCandidateMode: false,
+            longPressCandidates: [],
+            longPressSelectedIndex: 0,
+            longPressAnchorX: point.x,
             backspaceAnchorX: point.x,
             cursorAccumulatorX: 0,
             currentPreviewLabel: hitKey.label
@@ -118,11 +153,35 @@ public final class MultiTouchKeyTracker {
         return events
     }
 
-    /// Updates touch location, emitting either cursor deltas (in cursor mode)
-    /// or updated swipe preview labels.
+    /// Updates touch location, emitting cursor deltas, candidate bubble selection updates,
+    /// or updated 4-way swipe preview labels.
     public func touchMoved(id: AnyHashable, to point: CGPoint) -> [TouchKeyEvent] {
         guard point.x.isFinite, point.y.isFinite,
               var touch = activeTouches[id] else {
+            return []
+        }
+
+        if touch.isLongPressCandidateMode {
+            touch.lastPoint = point
+            let count = touch.longPressCandidates.count
+            guard count > 0 else {
+                activeTouches[id] = touch
+                return []
+            }
+            let offsetSteps = Int(floor((point.x - touch.longPressAnchorX) / candidateCellWidthPt))
+            let nextIndex = min(max(0, offsetSteps), count - 1)
+            if nextIndex != touch.longPressSelectedIndex {
+                touch.longPressSelectedIndex = nextIndex
+                activeTouches[id] = touch
+                return [
+                    .longPressCandidatesChanged(
+                        keyID: touch.key.id,
+                        candidates: touch.longPressCandidates,
+                        selectedIndex: nextIndex
+                    )
+                ]
+            }
+            activeTouches[id] = touch
             return []
         }
 
@@ -183,10 +242,13 @@ public final class MultiTouchKeyTracker {
     }
 
     /// Handles a long-press timer tick for an active touch:
-    /// spacebar enters cursor drag mode, backspace repeats deletion,
+    /// backspace repeats deletion, spacebar enters cursor drag mode,
+    /// keys with `longPressCandidates` open the candidate bubble,
     /// and keys with `longPressAction` emit that action once.
     public func handleLongPressTick(id: AnyHashable) -> [TouchKeyEvent] {
-        guard var touch = activeTouches[id], !touch.isCursorMode else {
+        guard var touch = activeTouches[id],
+              !touch.isCursorMode,
+              !touch.isLongPressCandidateMode else {
             return []
         }
 
@@ -211,6 +273,20 @@ public final class MultiTouchKeyTracker {
             return [.previewChanged(keyID: nil, label: nil)]
         }
 
+        if let candidates = touch.key.longPressCandidates, !candidates.isEmpty {
+            touch.isLongPressCandidateMode = true
+            touch.hasEmitted = true
+            touch.longPressCandidates = candidates
+            touch.longPressSelectedIndex = 0
+            touch.longPressAnchorX = touch.lastPoint.x
+            touch.currentPreviewLabel = nil
+            activeTouches[id] = touch
+            return [
+                .previewChanged(keyID: nil, label: nil),
+                .longPressCandidatesChanged(keyID: touch.key.id, candidates: candidates, selectedIndex: 0),
+            ]
+        }
+
         if let longPressAction = touch.key.longPressAction {
             touch.hasEmitted = true
             touch.currentPreviewLabel = nil
@@ -224,7 +300,7 @@ public final class MultiTouchKeyTracker {
         return []
     }
 
-    /// Completes a touch, emitting its resolved tap/swipe action if it has not already fired.
+    /// Completes a touch, emitting its resolved tap/swipe/candidate action if not already fired.
     public func touchEnded(id: AnyHashable, at point: CGPoint) -> [TouchKeyEvent] {
         guard let touch = activeTouches.removeValue(forKey: id) else {
             return []
@@ -232,7 +308,14 @@ public final class MultiTouchKeyTracker {
         pressOrder.removeAll { $0 == id }
 
         var events: [TouchKeyEvent] = []
-        if touch.isCursorMode {
+        if touch.isLongPressCandidateMode {
+            let count = touch.longPressCandidates.count
+            if count > 0 {
+                let idx = min(max(0, touch.longPressSelectedIndex), count - 1)
+                events.append(.action(.insertText(touch.longPressCandidates[idx])))
+            }
+            events.append(.longPressCandidatesChanged(keyID: nil, candidates: [], selectedIndex: nil))
+        } else if touch.isCursorMode {
             if point.x.isFinite {
                 let totalX = touch.cursorAccumulatorX + (point.x - touch.lastPoint.x)
                 let steps = Int(totalX / cursorStepPt)
@@ -252,30 +335,47 @@ public final class MultiTouchKeyTracker {
 
     /// Cancels an active touch without emitting any key action.
     public func touchCancelled(id: AnyHashable) -> [TouchKeyEvent] {
-        guard activeTouches.removeValue(forKey: id) != nil else {
+        guard let touch = activeTouches.removeValue(forKey: id) else {
             return []
         }
         pressOrder.removeAll { $0 == id }
-        return [currentPreviewEvent()]
+        var events: [TouchKeyEvent] = []
+        if touch.isLongPressCandidateMode {
+            events.append(.longPressCandidatesChanged(keyID: nil, candidates: [], selectedIndex: nil))
+        }
+        events.append(currentPreviewEvent())
+        return events
     }
 
     /// Clears all tracked touches without emitting actions.
     public func reset() -> [TouchKeyEvent] {
         guard !activeTouches.isEmpty else { return [] }
+        let hadCandidates = activeTouches.values.contains { $0.isLongPressCandidateMode }
         activeTouches.removeAll()
         pressOrder.removeAll()
-        return [.previewChanged(keyID: nil, label: nil)]
+        var events: [TouchKeyEvent] = [.previewChanged(keyID: nil, label: nil)]
+        if hadCandidates {
+            events.append(.longPressCandidatesChanged(keyID: nil, candidates: [], selectedIndex: nil))
+        }
+        return events
     }
 
     private func resolve(key: CanvasKeySpec, start: CGPoint, end: CGPoint) -> (action: KeyAction, label: String) {
         let dx = end.x - start.x
         let dy = end.y - start.y
-        if abs(dy) > abs(dx) {
+        if abs(dy) >= abs(dx) {
             if dy <= -swipeThresholdPt, let swipeUpAction = key.swipeUpAction {
                 return (swipeUpAction, key.swipeUpLabel ?? key.label)
             }
             if dy >= swipeThresholdPt, let swipeDownAction = key.swipeDownAction {
                 return (swipeDownAction, key.swipeDownLabel ?? key.label)
+            }
+        } else if key.primaryAction != .backspace {
+            if dx <= -swipeThresholdPt, let swipeLeftAction = key.swipeLeftAction {
+                return (swipeLeftAction, key.swipeLeftLabel ?? key.label)
+            }
+            if dx >= swipeThresholdPt, let swipeRightAction = key.swipeRightAction {
+                return (swipeRightAction, key.swipeRightLabel ?? key.label)
             }
         }
         return (key.primaryAction, key.label)
@@ -283,7 +383,10 @@ public final class MultiTouchKeyTracker {
 
     private func currentPreviewEvent() -> TouchKeyEvent {
         for touchID in pressOrder.reversed() {
-            if let touch = activeTouches[touchID], !touch.hasEmitted, !touch.isCursorMode {
+            if let touch = activeTouches[touchID],
+               !touch.hasEmitted,
+               !touch.isCursorMode,
+               !touch.isLongPressCandidateMode {
                 return .previewChanged(keyID: touch.key.id, label: touch.currentPreviewLabel)
             }
         }

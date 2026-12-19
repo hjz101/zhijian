@@ -6,6 +6,23 @@ import KeyboardCore
 import KeyboardRendererCore
 import UIKit
 
+private extension UIFont {
+    static func freeKeyFont(family: KeyFontFamily, size: CGFloat, weight: UIFont.Weight) -> UIFont {
+        let base = UIFont.systemFont(ofSize: size, weight: weight)
+        let design: UIFontDescriptor.SystemDesign
+        switch family {
+        case .system: design = .default
+        case .rounded: design = .rounded
+        case .serif: design = .serif
+        case .monospaced: design = .monospaced
+        }
+        guard let descriptor = base.fontDescriptor.withDesign(design) else {
+            return base
+        }
+        return UIFont(descriptor: descriptor, size: size)
+    }
+}
+
 private final class LongPressTimerBag: @unchecked Sendable {
     var timers: [ObjectIdentifier: Timer] = [:]
 
@@ -32,25 +49,56 @@ private final class LongPressTimerBag: @unchecked Sendable {
 
 private final class KeyCapLayerNode {
     let container = CALayer()
+    let surfaceLayer = CALayer()
+    let textureLayer = CALayer()
+    let sheenLayer = CAGradientLayer()
+    let symbolLayer = CALayer()
     let mainLabel = CATextLayer()
     let swipeUpLabel = CATextLayer()
     let swipeDownLabel = CATextLayer()
+    let swipeLeftLabel = CATextLayer()
+    let swipeRightLabel = CATextLayer()
+    var wasPressed: Bool = false
 
     init() {
         container.masksToBounds = false
 
+        surfaceLayer.masksToBounds = true
+        container.addSublayer(surfaceLayer)
+
+        textureLayer.contentsGravity = .resizeAspectFill
+        textureLayer.isHidden = true
+        surfaceLayer.addSublayer(textureLayer)
+
+        sheenLayer.isHidden = true
+        sheenLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        sheenLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        surfaceLayer.addSublayer(sheenLayer)
+
+        symbolLayer.contentsGravity = .resizeAspect
+        symbolLayer.isHidden = true
+        surfaceLayer.addSublayer(symbolLayer)
+
         mainLabel.alignmentMode = .center
         mainLabel.truncationMode = .end
         mainLabel.isWrapped = false
-        container.addSublayer(mainLabel)
+        surfaceLayer.addSublayer(mainLabel)
 
         swipeUpLabel.alignmentMode = .right
         swipeUpLabel.truncationMode = .end
-        container.addSublayer(swipeUpLabel)
+        surfaceLayer.addSublayer(swipeUpLabel)
 
         swipeDownLabel.alignmentMode = .right
         swipeDownLabel.truncationMode = .end
-        container.addSublayer(swipeDownLabel)
+        surfaceLayer.addSublayer(swipeDownLabel)
+
+        swipeLeftLabel.alignmentMode = .left
+        swipeLeftLabel.truncationMode = .end
+        surfaceLayer.addSublayer(swipeLeftLabel)
+
+        swipeRightLabel.alignmentMode = .left
+        swipeRightLabel.truncationMode = .end
+        surfaceLayer.addSublayer(swipeRightLabel)
     }
 }
 
@@ -203,6 +251,7 @@ public final class FreeCanvasKeyboardView: UIView {
     public var assetResolver: (String) -> URL? {
         didSet {
             syncBackground(force: true)
+            updateKeyLayers()
         }
     }
 
@@ -227,6 +276,8 @@ public final class FreeCanvasKeyboardView: UIView {
     }
     public var onSelectPreset: ((UUID) -> Void)?
     public var onCursorMove: ((Int) -> Void)?
+    public var onMoveCursorVertical: ((Int) -> Void)?
+    public var onTouchSample: ((UUID, Double, Double) -> Void)?
     public var onChangeOneHandedMode: ((OneHandedMode) -> Void)?
     public var onCaptureClipboard: (() -> Void)?
     public var onToggleClipboardPin: ((UUID) -> Void)?
@@ -243,6 +294,8 @@ public final class FreeCanvasKeyboardView: UIView {
     public let snippetOverlay = SnippetOverlayView()
     public let clipboardOverlay = ClipboardOverlayView()
     public let emojiOverlay = EmojiOverlayView()
+    public let trackpadOverlay = TrackpadOverlayView()
+    public let longPressCandidatePopup = LongPressCandidatePopupView()
 
     /// Canvas bounds beneath the fixed top bar, in this view's coordinate space.
     public private(set) var keyAreaFrame: CGRect = .zero
@@ -251,15 +304,24 @@ public final class FreeCanvasKeyboardView: UIView {
     private let backgroundGradientLayer = CAGradientLayer()
     private let backgroundImageView = UIImageView()
     private let backgroundDimView = UIView()
+    private let backdropBlurView = UIVisualEffectView(effect: nil)
     private let canvasContainerView = UIView()
     private let keyPreviewPopup = KeyPreviewPopupView()
 
     private let touchTracker = MultiTouchKeyTracker()
     private let timerBag = LongPressTimerBag()
+    private let symbolImageCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 64
+        return c
+    }()
     private var keyNodes: [KeyCapLayerNode] = []
     private var lastBackgroundKey: String = ""
     private var currentPreviewKeyID: UUID?
     private var currentPreviewLabel: String?
+    private var activeLongPressCandidateKeyID: UUID?
+    private var activeLongPressCandidates: [String] = []
+    private var activeLongPressSelectedIndex: Int?
 
     public init(
         preset: KeyboardPreset,
@@ -322,6 +384,7 @@ public final class FreeCanvasKeyboardView: UIView {
             snippetOverlay.isHidden = true
             clipboardOverlay.isHidden = true
             emojiOverlay.isHidden = true
+            trackpadOverlay.isHidden = true
         }
         presetSwitcherOverlay.configure(
             presets: availablePresets,
@@ -344,6 +407,7 @@ public final class FreeCanvasKeyboardView: UIView {
         presetSwitcherOverlay.isHidden = true
         clipboardOverlay.isHidden = true
         emojiOverlay.isHidden = true
+        trackpadOverlay.isHidden = true
         snippetOverlay.configure(snippets: snippets, isDarkAppearance: isDarkAppearance)
         snippetOverlay.isHidden = false
         bringSubviewToFront(snippetOverlay)
@@ -355,6 +419,7 @@ public final class FreeCanvasKeyboardView: UIView {
         presetSwitcherOverlay.isHidden = true
         snippetOverlay.isHidden = true
         emojiOverlay.isHidden = true
+        trackpadOverlay.isHidden = true
         clipboardOverlay.configure(entries: clipboardEntries, isDarkAppearance: isDarkAppearance)
         clipboardOverlay.isHidden = false
         bringSubviewToFront(clipboardOverlay)
@@ -366,9 +431,22 @@ public final class FreeCanvasKeyboardView: UIView {
         presetSwitcherOverlay.isHidden = true
         snippetOverlay.isHidden = true
         clipboardOverlay.isHidden = true
+        trackpadOverlay.isHidden = true
         emojiOverlay.configure(recentItems: recentEmojis, isDarkAppearance: isDarkAppearance)
         emojiOverlay.isHidden = false
         bringSubviewToFront(emojiOverlay)
+        resetTouchesAndTimers()
+        setNeedsLayout()
+    }
+
+    public func presentTrackpadOverlay() {
+        presetSwitcherOverlay.isHidden = true
+        snippetOverlay.isHidden = true
+        clipboardOverlay.isHidden = true
+        emojiOverlay.isHidden = true
+        trackpadOverlay.configure(isDarkAppearance: isDarkAppearance)
+        trackpadOverlay.isHidden = false
+        bringSubviewToFront(trackpadOverlay)
         resetTouchesAndTimers()
         setNeedsLayout()
     }
@@ -378,11 +456,33 @@ public final class FreeCanvasKeyboardView: UIView {
         snippetOverlay.isHidden = true
         clipboardOverlay.isHidden = true
         emojiOverlay.isHidden = true
+        trackpadOverlay.isHidden = true
     }
 
     public func handleMemoryWarning() {
         BackgroundImageCache.purgeIfInitialized()
         KeySoundPlayer.disposeIfInitialized()
+        symbolImageCache.removeAllObjects()
+    }
+
+    /// Test helper & programmatic tap simulation for touch-offset heatmap emission.
+    public func simulateCleanPrimaryTap(at canvasPoint: CGPoint) {
+        guard renderMode == .interactive, !hasVisibleOverlay else { return }
+        let keys = activeLayerKeys
+        let canvasSize = canvasContainerView.bounds.size
+        let syntheticID = UUID()
+        let beginEvents = touchTracker.touchBegan(
+            id: syntheticID,
+            at: canvasPoint,
+            in: canvasSize,
+            keys: keys,
+            snapGapRadius: preset.canvas.snapGapRadius
+        )
+        handleTouchEvents(beginEvents)
+        emitHeatmapSampleIfNeeded(for: syntheticID, endPoint: canvasPoint)
+        let endEvents = touchTracker.touchEnded(id: syntheticID, at: canvasPoint)
+        handleTouchEvents(endEvents)
+        updateKeyLayers()
     }
 
     public override func willMove(toWindow newWindow: UIWindow?) {
@@ -423,11 +523,13 @@ public final class FreeCanvasKeyboardView: UIView {
         backgroundGradientLayer.frame = bounds
         backgroundImageView.frame = bounds
         backgroundDimView.frame = bounds
+        backdropBlurView.frame = bounds
         canvasContainerView.frame = keyAreaFrame
         presetSwitcherOverlay.frame = overlayFrame
         snippetOverlay.frame = overlayFrame
         clipboardOverlay.frame = overlayFrame
         emojiOverlay.frame = overlayFrame
+        trackpadOverlay.frame = overlayFrame
 
         syncBackground(force: false)
         updateKeyLayers()
@@ -438,6 +540,7 @@ public final class FreeCanvasKeyboardView: UIView {
             || !snippetOverlay.isHidden
             || !clipboardOverlay.isHidden
             || !emojiOverlay.isHidden
+            || !trackpadOverlay.isHidden
     }
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -482,6 +585,7 @@ public final class FreeCanvasKeyboardView: UIView {
             let touchID = ObjectIdentifier(touch)
             timerBag.invalidate(for: touchID)
             let point = touch.location(in: canvasContainerView)
+            emitHeatmapSampleIfNeeded(for: touchID, endPoint: point)
             let events = touchTracker.touchEnded(id: touchID, at: point)
             handleTouchEvents(events)
         }
@@ -498,6 +602,28 @@ public final class FreeCanvasKeyboardView: UIView {
             handleTouchEvents(events)
         }
         updateKeyLayers()
+    }
+
+    private func emitHeatmapSampleIfNeeded(for touchID: AnyHashable, endPoint: CGPoint) {
+        guard preset.canvas.touchHeatmapEnabled,
+              let handler = onTouchSample,
+              touchTracker.isCleanPrimaryTap(id: touchID, at: endPoint),
+              let key = touchTracker.key(for: touchID) else {
+            return
+        }
+        let canvasSize = canvasContainerView.bounds.size
+        guard canvasSize.width > 0, canvasSize.height > 0 else { return }
+        let keyRect = CGRect(
+            x: CGFloat(key.frame.x) * canvasSize.width,
+            y: CGFloat(key.frame.y) * canvasSize.height,
+            width: CGFloat(key.frame.width) * canvasSize.width,
+            height: CGFloat(key.frame.height) * canvasSize.height
+        )
+        guard keyRect.width > 1, keyRect.height > 1 else { return }
+        let dx = Double((endPoint.x - keyRect.midX) / keyRect.width)
+        let dy = Double((endPoint.y - keyRect.midY) / keyRect.height)
+        guard dx.isFinite, dy.isFinite else { return }
+        handler(key.id, dx, dy)
     }
 
     private var activePalette: ThemePalette {
@@ -534,6 +660,10 @@ public final class FreeCanvasKeyboardView: UIView {
         backgroundDimView.isUserInteractionEnabled = false
         addSubview(backgroundDimView)
 
+        backdropBlurView.isUserInteractionEnabled = false
+        backdropBlurView.isHidden = true
+        addSubview(backdropBlurView)
+
         canvasContainerView.isUserInteractionEnabled = false
         canvasContainerView.clipsToBounds = false
         addSubview(canvasContainerView)
@@ -556,6 +686,7 @@ public final class FreeCanvasKeyboardView: UIView {
         addSubview(oneHandedSideRail)
 
         addSubview(keyPreviewPopup)
+        addSubview(longPressCandidatePopup)
 
         presetSwitcherOverlay.onSelectPreset = { [weak self] id in
             self?.onSelectPreset?(id)
@@ -605,6 +736,17 @@ public final class FreeCanvasKeyboardView: UIView {
             self?.emojiOverlay.isHidden = true
         }
         addSubview(emojiOverlay)
+
+        trackpadOverlay.onMoveHorizontal = { [weak self] delta in
+            self?.onCursorMove?(delta)
+        }
+        trackpadOverlay.onMoveVertical = { [weak self] steps in
+            self?.onMoveCursorVertical?(steps)
+        }
+        trackpadOverlay.onDismiss = { [weak self] in
+            self?.trackpadOverlay.isHidden = true
+        }
+        addSubview(trackpadOverlay)
     }
 
     private func applyRenderMode() {
@@ -633,6 +775,7 @@ public final class FreeCanvasKeyboardView: UIView {
         snippetOverlay.configure(snippets: snippets, isDarkAppearance: isDarkAppearance)
         clipboardOverlay.configure(entries: clipboardEntries, isDarkAppearance: isDarkAppearance)
         emojiOverlay.configure(recentItems: recentEmojis, isDarkAppearance: isDarkAppearance)
+        trackpadOverlay.configure(isDarkAppearance: isDarkAppearance)
     }
 
     private func syncBackground(force: Bool) {
@@ -640,19 +783,30 @@ public final class FreeCanvasKeyboardView: UIView {
         let targetSize = bounds.size
         let scale = window?.screen.scale ?? (traitCollection.displayScale > 0 ? traitCollection.displayScale : 3.0)
 
+        if palette.backdropGlassEnabled {
+            let blurStyle: UIBlurEffect.Style = isDarkAppearance ? .systemThinMaterialDark : .systemThinMaterialLight
+            backdropBlurView.effect = UIBlurEffect(style: blurStyle)
+            backdropBlurView.isHidden = false
+        } else {
+            backdropBlurView.effect = nil
+            backdropBlurView.isHidden = true
+        }
+
         switch palette.background {
         case let .solid(hex):
-            let key = "solid|\(hex)"
+            let key = "solid|\(hex)|\(palette.backdropGlassEnabled)"
             guard force || key != lastBackgroundKey else { return }
             lastBackgroundKey = key
-            backgroundColor = UIColor(freeKeyHex: hex)
+            backgroundColor = palette.backdropGlassEnabled
+                ? UIColor(freeKeyHex: hex).withAlphaComponent(0.35)
+                : UIColor(freeKeyHex: hex)
             backgroundGradientLayer.isHidden = true
             backgroundImageView.isHidden = true
             backgroundImageView.image = nil
             backgroundDimView.isHidden = true
 
         case let .linearGradient(startHex, endHex, angle):
-            let key = "grad|\(startHex)|\(endHex)|\(angle)"
+            let key = "grad|\(startHex)|\(endHex)|\(angle)|\(palette.backdropGlassEnabled)"
             guard force || key != lastBackgroundKey else { return }
             lastBackgroundKey = key
             backgroundColor = .clear
@@ -672,7 +826,7 @@ public final class FreeCanvasKeyboardView: UIView {
 
         case let .image(assetName, contentMode, blurRadius, dimOpacity):
             guard targetSize.width > 0, targetSize.height > 0 else { return }
-            let key = "img|\(assetName)|\(contentMode.rawValue)|\(Int(targetSize.width))x\(Int(targetSize.height))@\(scale)|\(blurRadius)|\(dimOpacity)"
+            let key = "img|\(assetName)|\(contentMode.rawValue)|\(Int(targetSize.width))x\(Int(targetSize.height))@\(scale)|\(blurRadius)|\(dimOpacity)|\(palette.backdropGlassEnabled)"
             guard force || key != lastBackgroundKey else { return }
             lastBackgroundKey = key
 
@@ -707,6 +861,7 @@ public final class FreeCanvasKeyboardView: UIView {
         let palette = activePalette
         let pressedIDs = touchTracker.pressedKeyIDs
         let scale = window?.screen.scale ?? (traitCollection.displayScale > 0 ? traitCollection.displayScale : 3.0)
+        var pressTransitions: [(node: KeyCapLayerNode, isPressed: Bool)] = []
 
         while keyNodes.count < keys.count {
             let node = KeyCapLayerNode()
@@ -721,6 +876,7 @@ public final class FreeCanvasKeyboardView: UIView {
             let node = keyNodes[index]
             guard index < keys.count else {
                 node.container.isHidden = true
+                node.wasPressed = false
                 continue
             }
 
@@ -738,90 +894,321 @@ public final class FreeCanvasKeyboardView: UIView {
                 height: CGFloat(key.frame.height) * canvasSize.height
             )
 
+            let shape = override?.keyShape ?? baseStyle.keyShape
+            let surfaceBounds: CGRect
+            let effectiveCornerRadius: CGFloat
+            switch shape {
+            case .roundedRect:
+                surfaceBounds = CGRect(origin: .zero, size: rect.size)
+                effectiveCornerRadius = CGFloat(override?.cornerRadius ?? baseStyle.cornerRadius)
+            case .capsule:
+                surfaceBounds = CGRect(origin: .zero, size: rect.size)
+                effectiveCornerRadius = min(rect.width, rect.height) * 0.5
+            case .circle:
+                let side = min(rect.width, rect.height)
+                surfaceBounds = CGRect(
+                    x: (rect.width - side) * 0.5,
+                    y: (rect.height - side) * 0.5,
+                    width: side,
+                    height: side
+                )
+                effectiveCornerRadius = side * 0.5
+            }
+
             let fillHex = isPressed
                 ? (override?.pressedFillColor ?? baseStyle.pressedFillColor)
                 : (override?.fillColor ?? baseStyle.fillColor)
             let textHex = override?.textColor ?? baseStyle.textColor
             let subHex = override?.subLabelColor ?? baseStyle.subLabelColor
-            let borderHex = override?.borderColor ?? baseStyle.borderColor
-            let borderWidth = CGFloat(override?.borderWidth ?? baseStyle.borderWidth)
-            let cornerRadius = CGFloat(override?.cornerRadius ?? baseStyle.cornerRadius)
+            var borderHex = override?.borderColor ?? baseStyle.borderColor
+            var borderWidth = CGFloat(override?.borderWidth ?? baseStyle.borderWidth)
             let opacity = Float(override?.opacity ?? baseStyle.opacity)
             let fontSize = CGFloat(override?.fontSize ?? baseStyle.fontSize)
             let subFontSize = CGFloat(override?.subFontSize ?? baseStyle.subFontSize)
 
+            // Status-aware accents (EN mode & active layer).
+            if !isChineseActive,
+               let enAccent = palette.englishAccentColor,
+               (key.primaryAction == .toggleLanguage || key.primaryAction == .space) {
+                borderHex = enAccent
+                borderWidth = max(1.4, borderWidth)
+            } else if let layerAccent = palette.layerAccentColors?[activeLayer],
+                      case .switchLayer(let targetLayer) = key.primaryAction,
+                      targetLayer == activeLayer {
+                borderHex = layerAccent
+                borderWidth = max(1.4, borderWidth)
+            }
+
             node.container.isHidden = false
             node.container.frame = rect
             node.container.zPosition = CGFloat(key.zIndex)
-            node.container.backgroundColor = UIColor(freeKeyHex: fillHex).cgColor
-            node.container.cornerRadius = cornerRadius
             node.container.opacity = opacity
-            node.container.borderColor = UIColor(freeKeyHex: borderHex).cgColor
-            node.container.borderWidth = isCapsLocked && key.primaryAction == .shift ? max(1.5, borderWidth) : borderWidth
 
             if baseStyle.shadowEnabled {
                 node.container.shadowColor = UIColor.black.cgColor
                 node.container.shadowOpacity = isPressed ? 0.08 : 0.18
                 node.container.shadowRadius = 0.8
                 node.container.shadowOffset = CGSize(width: 0, height: 1)
+                node.container.shadowPath = UIBezierPath(
+                    roundedRect: surfaceBounds,
+                    cornerRadius: effectiveCornerRadius
+                ).cgPath
             } else {
                 node.container.shadowOpacity = 0
+                node.container.shadowPath = nil
             }
 
-            let mainFont = UIFont.systemFont(ofSize: fontSize, weight: isSpecial ? .medium : .regular)
-            let mainLineHeight = ceil(mainFont.lineHeight)
-            node.mainLabel.contentsScale = scale
-            node.mainLabel.font = mainFont
-            node.mainLabel.fontSize = fontSize
-            node.mainLabel.foregroundColor = UIColor(freeKeyHex: textHex, fallback: .label).cgColor
-            node.mainLabel.string = displayedLabel(for: key)
-            node.mainLabel.frame = CGRect(
-                x: 2,
-                y: (rect.height - mainLineHeight) * 0.5,
-                width: max(0, rect.width - 4),
-                height: mainLineHeight
+            let baseFillColor = UIColor(freeKeyHex: fillHex)
+            node.surfaceLayer.frame = surfaceBounds
+            node.surfaceLayer.cornerRadius = effectiveCornerRadius
+
+            switch palette.keySurfaceMaterial {
+            case .solid:
+                node.surfaceLayer.backgroundColor = baseFillColor.cgColor
+                node.sheenLayer.isHidden = true
+                node.surfaceLayer.borderColor = UIColor(freeKeyHex: borderHex).cgColor
+                node.surfaceLayer.borderWidth = isCapsLocked && key.primaryAction == .shift ? max(1.5, borderWidth) : borderWidth
+
+            case .frostedGlass:
+                node.surfaceLayer.backgroundColor = baseFillColor.withAlphaComponent(0.72).cgColor
+                node.sheenLayer.isHidden = false
+                node.sheenLayer.frame = surfaceBounds
+                node.sheenLayer.colors = [
+                    UIColor.white.withAlphaComponent(isDarkAppearance ? 0.18 : 0.45).cgColor,
+                    UIColor.white.withAlphaComponent(0.02).cgColor,
+                ]
+                node.surfaceLayer.borderColor = (borderWidth > 0.01
+                    ? UIColor(freeKeyHex: borderHex)
+                    : UIColor.white.withAlphaComponent(isDarkAppearance ? 0.22 : 0.65)).cgColor
+                node.surfaceLayer.borderWidth = max(0.8, borderWidth)
+
+            case .liquidGlass:
+                node.surfaceLayer.backgroundColor = baseFillColor.withAlphaComponent(0.58).cgColor
+                node.sheenLayer.isHidden = false
+                node.sheenLayer.frame = surfaceBounds
+                node.sheenLayer.colors = [
+                    UIColor.white.withAlphaComponent(isDarkAppearance ? 0.30 : 0.68).cgColor,
+                    UIColor.white.withAlphaComponent(0.06).cgColor,
+                    UIColor.white.withAlphaComponent(isDarkAppearance ? 0.14 : 0.25).cgColor,
+                ]
+                node.sheenLayer.locations = [0.0, 0.55, 1.0]
+                node.surfaceLayer.borderColor = (borderWidth > 0.01
+                    ? UIColor(freeKeyHex: borderHex)
+                    : UIColor.white.withAlphaComponent(isDarkAppearance ? 0.35 : 0.85)).cgColor
+                node.surfaceLayer.borderWidth = max(1.0, borderWidth)
+            }
+
+            // Keycap image texture (per-key override takes precedence over global style texture).
+            let textureName = override?.textureAssetName ?? baseStyle.textureAssetName
+            if let textureName,
+               let textureURL = assetResolver(textureName),
+               let texImage = BackgroundImageCache.shared.loadKeycapTexture(
+                   assetURL: textureURL,
+                   maxPixelSize: 256,
+                   scale: scale
+               )?.cgImage {
+                node.textureLayer.isHidden = false
+                node.textureLayer.frame = surfaceBounds
+                node.textureLayer.contents = texImage
+                node.textureLayer.opacity = isPressed ? 0.78 : 1.0
+            } else {
+                node.textureLayer.isHidden = true
+                node.textureLayer.contents = nil
+            }
+
+            let textUIColor = UIColor(freeKeyHex: textHex, fallback: .label)
+            let symbolRendered = renderSymbolIfPresent(
+                key: key,
+                node: node,
+                surfaceBounds: surfaceBounds,
+                fontSize: fontSize,
+                tintColor: textUIColor,
+                scale: scale
             )
 
-            let subFont = UIFont.systemFont(ofSize: subFontSize, weight: .regular)
-            let subLineHeight = ceil(subFont.lineHeight)
-            let subColor = UIColor(freeKeyHex: subHex, fallback: .secondaryLabel).cgColor
-
-            if palette.showSwipeSubLabels, let upText = key.swipeUpLabel, !upText.isEmpty {
-                node.swipeUpLabel.isHidden = false
-                node.swipeUpLabel.contentsScale = scale
-                node.swipeUpLabel.font = subFont
-                node.swipeUpLabel.fontSize = subFontSize
-                node.swipeUpLabel.foregroundColor = subColor
-                node.swipeUpLabel.string = upText
-                node.swipeUpLabel.frame = CGRect(x: 2, y: 2, width: max(0, rect.width - 6), height: subLineHeight)
+            if symbolRendered {
+                node.mainLabel.isHidden = true
             } else {
-                node.swipeUpLabel.isHidden = true
+                node.mainLabel.isHidden = false
+                let mainFont = UIFont.freeKeyFont(
+                    family: palette.fontFamily,
+                    size: fontSize,
+                    weight: isSpecial ? .medium : .regular
+                )
+                let mainLineHeight = ceil(mainFont.lineHeight)
+                node.mainLabel.contentsScale = scale
+                node.mainLabel.font = mainFont
+                node.mainLabel.fontSize = fontSize
+                node.mainLabel.foregroundColor = textUIColor.cgColor
+                node.mainLabel.string = displayedLabel(for: key)
+                node.mainLabel.frame = CGRect(
+                    x: 2,
+                    y: (surfaceBounds.height - mainLineHeight) * 0.5,
+                    width: max(0, surfaceBounds.width - 4),
+                    height: mainLineHeight
+                )
             }
 
-            if palette.showSwipeSubLabels, let downText = key.swipeDownLabel, !downText.isEmpty {
-                node.swipeDownLabel.isHidden = false
-                node.swipeDownLabel.contentsScale = scale
-                node.swipeDownLabel.font = subFont
-                node.swipeDownLabel.fontSize = subFontSize
-                node.swipeDownLabel.foregroundColor = subColor
-                node.swipeDownLabel.string = downText
-                node.swipeDownLabel.frame = CGRect(
-                    x: 2,
-                    y: max(0, rect.height - subLineHeight - 2),
-                    width: max(0, rect.width - 6),
-                    height: subLineHeight
-                )
-            } else {
-                node.swipeDownLabel.isHidden = true
+            let subFont = UIFont.freeKeyFont(family: palette.fontFamily, size: subFontSize, weight: .regular)
+            let subLineHeight = ceil(subFont.lineHeight)
+            let subColor = UIColor(freeKeyHex: subHex, fallback: .secondaryLabel).cgColor
+            let subInsetX: CGFloat = (shape == .circle) ? max(6, surfaceBounds.width * 0.16) : 4
+            let subInsetY: CGFloat = (shape == .circle) ? max(4, surfaceBounds.height * 0.12) : 2
+            let halfWidth = max(0, surfaceBounds.width - subInsetX * 2)
+
+            configureSubLabel(
+                node.swipeUpLabel,
+                text: palette.showSwipeSubLabels ? key.swipeUpLabel : nil,
+                font: subFont,
+                fontSize: subFontSize,
+                color: subColor,
+                scale: scale,
+                frame: CGRect(x: subInsetX, y: subInsetY, width: halfWidth, height: subLineHeight)
+            )
+            configureSubLabel(
+                node.swipeDownLabel,
+                text: palette.showSwipeSubLabels ? key.swipeDownLabel : nil,
+                font: subFont,
+                fontSize: subFontSize,
+                color: subColor,
+                scale: scale,
+                frame: CGRect(x: subInsetX, y: max(0, surfaceBounds.height - subLineHeight - subInsetY), width: halfWidth, height: subLineHeight)
+            )
+            configureSubLabel(
+                node.swipeLeftLabel,
+                text: palette.showSwipeSubLabels ? key.swipeLeftLabel : nil,
+                font: subFont,
+                fontSize: subFontSize,
+                color: subColor,
+                scale: scale,
+                frame: CGRect(x: subInsetX, y: subInsetY, width: halfWidth, height: subLineHeight)
+            )
+            configureSubLabel(
+                node.swipeRightLabel,
+                text: palette.showSwipeSubLabels ? key.swipeRightLabel : nil,
+                font: subFont,
+                fontSize: subFontSize,
+                color: subColor,
+                scale: scale,
+                frame: CGRect(x: subInsetX, y: max(0, surfaceBounds.height - subLineHeight - subInsetY), width: halfWidth, height: subLineHeight)
+            )
+
+            if node.wasPressed != isPressed {
+                node.wasPressed = isPressed
+                pressTransitions.append((node, isPressed))
+            } else if palette.pressAnimation != .scaleBounce {
+                node.container.transform = CATransform3DIdentity
             }
         }
 
         CATransaction.commit()
+
+        if !pressTransitions.isEmpty && palette.pressAnimation != .none {
+            applyPressAnimations(pressTransitions, style: palette.pressAnimation)
+        }
+
         updatePreviewPopup()
+        updateLongPressCandidatePopup()
+    }
+
+    private func applyPressAnimations(_ transitions: [(node: KeyCapLayerNode, isPressed: Bool)], style: KeyPressAnimation) {
+        switch style {
+        case .none:
+            break
+        case .scaleBounce:
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.09)
+            for item in transitions {
+                item.node.container.transform = item.isPressed
+                    ? CATransform3DMakeScale(0.93, 0.93, 1.0)
+                    : CATransform3DIdentity
+            }
+            CATransaction.commit()
+        case .glowPulse:
+            for item in transitions where item.isPressed {
+                let anim = CABasicAnimation(keyPath: "borderWidth")
+                anim.fromValue = max(2.2, item.node.surfaceLayer.borderWidth + 1.5)
+                anim.toValue = item.node.surfaceLayer.borderWidth
+                anim.duration = 0.16
+                item.node.surfaceLayer.add(anim, forKey: "freekey.glowPulse")
+            }
+        }
+    }
+
+    private func configureSubLabel(
+        _ layer: CATextLayer,
+        text: String?,
+        font: UIFont,
+        fontSize: CGFloat,
+        color: CGColor,
+        scale: CGFloat,
+        frame: CGRect
+    ) {
+        if let text, !text.isEmpty {
+            layer.isHidden = false
+            layer.contentsScale = scale
+            layer.font = font
+            layer.fontSize = fontSize
+            layer.foregroundColor = color
+            layer.string = text
+            layer.frame = frame
+        } else {
+            layer.isHidden = true
+        }
+    }
+
+    private func renderSymbolIfPresent(
+        key: CanvasKeySpec,
+        node: KeyCapLayerNode,
+        surfaceBounds: CGRect,
+        fontSize: CGFloat,
+        tintColor: UIColor,
+        scale: CGFloat
+    ) -> Bool {
+        guard let symbolName = key.symbolName, !symbolName.isEmpty else {
+            node.symbolLayer.isHidden = true
+            node.symbolLayer.contents = nil
+            return false
+        }
+
+        let pointSize = min(max(12, fontSize), min(surfaceBounds.width, surfaceBounds.height) * 0.56)
+        let cacheKey = "\(symbolName)|\(Int(pointSize.rounded()))|\(tintColor.description)" as NSString
+        let image: UIImage?
+        if let cached = symbolImageCache.object(forKey: cacheKey) {
+            image = cached
+        } else {
+            let cfg = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
+            if let raw = UIImage(systemName: symbolName, withConfiguration: cfg) {
+                let tinted = raw.withTintColor(tintColor, renderingMode: .alwaysOriginal)
+                symbolImageCache.setObject(tinted, forKey: cacheKey)
+                image = tinted
+            } else {
+                image = nil
+            }
+        }
+
+        guard let cgImage = image?.cgImage else {
+            node.symbolLayer.isHidden = true
+            node.symbolLayer.contents = nil
+            return false
+        }
+
+        let iconSide = min(surfaceBounds.width, surfaceBounds.height) * 0.58
+        node.symbolLayer.isHidden = false
+        node.symbolLayer.contentsScale = scale
+        node.symbolLayer.contents = cgImage
+        node.symbolLayer.frame = CGRect(
+            x: (surfaceBounds.width - iconSide) * 0.5,
+            y: (surfaceBounds.height - iconSide) * 0.5,
+            width: iconSide,
+            height: iconSide
+        )
+        return true
     }
 
     private func updatePreviewPopup() {
         guard renderMode == .interactive,
+              activeLongPressCandidateKeyID == nil,
               let keyID = currentPreviewKeyID,
               let label = currentPreviewLabel,
               !label.isEmpty,
@@ -846,6 +1233,35 @@ public final class FreeCanvasKeyboardView: UIView {
             backgroundColor: UIColor(freeKeyHex: key.styleOverride?.fillColor ?? style.fillColor, fallback: .white),
             textColor: UIColor(freeKeyHex: key.styleOverride?.textColor ?? style.textColor, fallback: .label)
         )
+    }
+
+    private func updateLongPressCandidatePopup() {
+        guard renderMode == .interactive,
+              let keyID = activeLongPressCandidateKeyID,
+              !activeLongPressCandidates.isEmpty,
+              let key = activeLayerKeys.first(where: { $0.id == keyID }) else {
+            longPressCandidatePopup.hide()
+            return
+        }
+
+        let canvasSize = canvasContainerView.bounds.size
+        let keyRectInSelf = CGRect(
+            x: keyAreaFrame.minX + CGFloat(key.frame.x) * canvasSize.width,
+            y: keyAreaFrame.minY + CGFloat(key.frame.y) * canvasSize.height,
+            width: CGFloat(key.frame.width) * canvasSize.width,
+            height: CGFloat(key.frame.height) * canvasSize.height
+        )
+        let style = activePalette.keyStyle
+        longPressCandidatePopup.show(
+            candidates: activeLongPressCandidates,
+            selectedIndex: activeLongPressSelectedIndex,
+            above: keyRectInSelf,
+            in: bounds,
+            backgroundColor: UIColor(freeKeyHex: style.fillColor, fallback: .white),
+            textColor: UIColor(freeKeyHex: style.textColor, fallback: .label),
+            accentColor: UIColor(freeKeyHex: activePalette.candidateBarStyle.highlightedBackgroundColor, fallback: .systemBlue)
+        )
+        bringSubviewToFront(longPressCandidatePopup)
     }
 
     private func scheduleLongPressIfNeeded(for touchID: ObjectIdentifier) {
@@ -874,8 +1290,11 @@ public final class FreeCanvasKeyboardView: UIView {
             }
             timerBag.set(timer, for: touchID)
             RunLoop.main.add(timer, forMode: .common)
-        } else if key.primaryAction == .space || key.longPressAction != nil {
-            let timer = Timer(timeInterval: 0.42, repeats: false) { [weak self] _ in
+        } else if key.primaryAction == .space
+                    || key.longPressAction != nil
+                    || (key.longPressCandidates?.isEmpty == false) {
+            let delay: TimeInterval = (key.longPressCandidates?.isEmpty == false) ? 0.38 : 0.42
+            let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     let events = self.touchTracker.handleLongPressTick(id: touchID)
@@ -904,6 +1323,11 @@ public final class FreeCanvasKeyboardView: UIView {
             case let .previewChanged(keyID, label):
                 currentPreviewKeyID = keyID
                 currentPreviewLabel = label
+            case let .longPressCandidatesChanged(keyID, candidates, selectedIndex):
+                activeLongPressCandidateKeyID = keyID
+                activeLongPressCandidates = candidates
+                activeLongPressSelectedIndex = selectedIndex
+                updateLongPressCandidatePopup()
             }
         }
     }
@@ -932,6 +1356,12 @@ public final class FreeCanvasKeyboardView: UIView {
             } else {
                 dismissAllOverlays()
             }
+        case .toggleTrackpad:
+            if trackpadOverlay.isHidden {
+                presentTrackpadOverlay()
+            } else {
+                dismissAllOverlays()
+            }
         default:
             break
         }
@@ -941,12 +1371,20 @@ public final class FreeCanvasKeyboardView: UIView {
         timerBag.invalidateAll()
         let events = touchTracker.reset()
         for event in events {
-            if case let .previewChanged(keyID, label) = event {
+            switch event {
+            case let .previewChanged(keyID, label):
                 currentPreviewKeyID = keyID
                 currentPreviewLabel = label
+            case .longPressCandidatesChanged:
+                activeLongPressCandidateKeyID = nil
+                activeLongPressCandidates = []
+                activeLongPressSelectedIndex = nil
+            default:
+                break
             }
         }
         keyPreviewPopup.hide()
+        longPressCandidatePopup.hide()
     }
 
     private func displayedLabel(for key: CanvasKeySpec) -> String {
@@ -971,7 +1409,7 @@ public final class FreeCanvasKeyboardView: UIView {
         switch action {
         case .character, .insertText, .space:
             return false
-        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard, .toggleOneHanded, .openSnippets, .openClipboardHistory, .openEmojiPanel, .cycleInputSchema:
+        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard, .toggleOneHanded, .openSnippets, .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad:
             return true
         }
     }
