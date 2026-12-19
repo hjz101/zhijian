@@ -1,10 +1,10 @@
 __build_info:
   rime_version: 1.18.0
   timestamps:
-    default: 1797669528
+    default: 1797670486
     default.custom: 0
     freekey_ziranma.custom: 0
-    freekey_ziranma.schema: 1797669528
+    freekey_ziranma.schema: 1797670486
 engine:
   processors:
     - ascii_composer
@@ -112,16 +112,16 @@ speller:
     - "xform/(.)en$/$1F/"
     - "xform/(.)eng$/$1G/"
     - "xform/(.)ang$/$1H/"
+    - "xform/ian$/M/"
     - "xform/(.)an$/$1J/"
+    - "xform/iao$/C/"
     - "xform/(.)ao$/$1K/"
     - "xform/(.)ai$/$1L/"
     - "xform/(.)ei$/$1Z/"
     - "xform/ie$/X/"
-    - "xform/iao$/C/"
     - "xform/ui$/V/"
     - "xform/(.)ou$/$1B/"
     - "xform/in$/N/"
-    - "xform/ian$/M/"
     - "xlit/QWRTYUIOPSDFGHJKLZXCVBNM/qwrtyuiopsdfghjklzxcvbnm/"
   alphabet: zyxwvutsrqponmlkjihgfedcba
   delimiter: " '"

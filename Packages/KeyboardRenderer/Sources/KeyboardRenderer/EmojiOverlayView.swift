@@ -50,6 +50,8 @@ public final class EmojiOverlayView: UIView {
     }
 
     public func configure(recentItems: [String], isDarkAppearance: Bool) {
+        let appearanceChanged = (self.isDarkAppearance != isDarkAppearance)
+        let recentsChanged = (self.recentItems != recentItems)
         self.recentItems = recentItems
         self.isDarkAppearance = isDarkAppearance
         if activeTab == .recent && recentItems.isEmpty {
@@ -57,7 +59,10 @@ public final class EmojiOverlayView: UIView {
             segmentedControl.selectedSegmentIndex = activeTab.rawValue
         }
         applyAppearance()
-        rebuildGrid()
+        // Avoid rebuilding 200+ buttons and resetting scroll position when tapping items on non-recent tabs.
+        if itemButtons.isEmpty || appearanceChanged || (activeTab == .recent && recentsChanged) {
+            rebuildGrid()
+        }
     }
 
     private func setupSubviews() {

@@ -122,7 +122,7 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
         ),
         ToolbarItemSpec(
             kind: .cycleSchema,
-            title: "输入法",
+            title: "切方案",
             systemImage: "arrow.triangle.2.circlepath",
             isEnabled: false,
             action: .cycleInputSchema

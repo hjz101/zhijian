@@ -232,6 +232,7 @@ public final class FreeCanvasKeyboardView: UIView {
     public var onToggleClipboardPin: ((UUID) -> Void)?
     public var onDeleteClipboardEntry: ((UUID) -> Void)?
     public var onClearUnpinnedClipboard: (() -> Void)?
+    public var onSelectClipboardEntry: ((ClipboardEntry) -> Void)?
     public var onSelectEmoji: ((String) -> Void)?
     public var onBackspaceSwipeDeleteWord: (() -> Void)?
     public var onBackspaceSwipeUndo: (() -> Void)?
@@ -573,7 +574,11 @@ public final class FreeCanvasKeyboardView: UIView {
         addSubview(snippetOverlay)
 
         clipboardOverlay.onSelectEntry = { [weak self] entry in
-            self?.emitKeyAction(.insertText(entry.text))
+            if let handler = self?.onSelectClipboardEntry {
+                handler(entry)
+            } else {
+                self?.emitKeyAction(.insertText(entry.text))
+            }
         }
         clipboardOverlay.onCaptureClipboard = { [weak self] in
             self?.onCaptureClipboard?()

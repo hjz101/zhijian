@@ -128,32 +128,7 @@ public final class MultiTouchKeyTracker {
 
         if touch.isCursorMode {
             let deltaX = point.x - touch.lastPoint.x
-            if touch.key.primaryAction == .backspace && !touch.isRepeatingBackspace {
             touch.lastPoint = point
-            let dxFromAnchor = point.x - touch.backspaceAnchorX
-            let horizontalDominant = touch.isBackspaceSwiping
-                || abs(point.x - touch.startPoint.x) > abs(point.y - touch.startPoint.y)
-            if horizontalDominant {
-                if dxFromAnchor <= -backspaceSwipeStepPt {
-                    touch.isBackspaceSwiping = true
-                    touch.hasEmitted = true
-                    touch.backspaceAnchorX = point.x
-                    activeTouches[id] = touch
-                    return [.backspaceSwipeDeleteWord]
-                }
-                if dxFromAnchor >= backspaceSwipeStepPt {
-                    touch.isBackspaceSwiping = true
-                    touch.hasEmitted = true
-                    touch.backspaceAnchorX = point.x
-                    activeTouches[id] = touch
-                    return [.backspaceSwipeUndo]
-                }
-            }
-            activeTouches[id] = touch
-            return []
-        }
-
-        touch.lastPoint = point
             touch.cursorAccumulatorX += deltaX
             let steps = Int(touch.cursorAccumulatorX / cursorStepPt)
             if steps != 0 {

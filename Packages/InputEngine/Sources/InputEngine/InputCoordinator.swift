@@ -64,6 +64,10 @@ public final class InputCoordinator {
     private var rawInputBuffer: String = ""
     private var calculatorBuffer: String?
 
+    public var hasActiveComposition: Bool {
+        !currentPreedit.isEmpty || calculatorBuffer != nil
+    }
+
     public var isChineseActive: Bool {
         get { engine.isChineseActive }
         set {
@@ -131,10 +135,9 @@ public final class InputCoordinator {
             if isAsciiContext || !engine.isChineseActive || currentPreedit.isEmpty {
                 return stateOutput(deleteBackwardCount: 1)
             }
-            if !rawInputBuffer.isEmpty {
-                rawInputBuffer.removeLast()
-            }
-            return apply(engine.processKey(.backspace))
+            let out = apply(engine.processKey(.backspace))
+            syncRawInputBufferFromPreedit(out.preedit)
+            return out
 
         case .space:
             if isAsciiContext || !engine.isChineseActive || currentPreedit.isEmpty {
@@ -191,7 +194,11 @@ public final class InputCoordinator {
                 return stateOutput(textToInsert: emoji)
             }
         }
-        return apply(engine.selectCandidate(at: index))
+        let out = apply(engine.selectCandidate(at: index))
+        if !out.preedit.isEmpty {
+            syncRawInputBufferFromPreedit(out.preedit)
+        }
+        return out
     }
 
     public func fetchCandidates(page: Int, pageSize: Int) -> [CandidateItem] {
@@ -298,6 +305,10 @@ public final class InputCoordinator {
             clearCalculatorState()
             return stateOutput(textToInsert: buffer + "\n")
 
+        case .switchLayer:
+            // Preserve active calculator buffer when user switches to symbols/numbers layer to tap operators.
+            return stateOutput()
+
         default:
             clearCalculatorState()
             return handle(action)
@@ -310,7 +321,7 @@ public final class InputCoordinator {
         virtualCandidates.removeAll(keepingCapacity: false)
 
         let expr = String(buffer.dropFirst())
-        if let result = InlineCalculator.evaluate(expr) {
+        if Self.containsBinaryOperator(expr), let result = InlineCalculator.evaluate(expr) {
             let fullEq = "\(expr)=\(result)"
             virtualCandidates[-1] = .calculator(text: result)
             virtualCandidates[-2] = .calculator(text: fullEq)
@@ -323,6 +334,13 @@ public final class InputCoordinator {
         }
         hasMoreCandidates = false
         return stateOutput()
+    }
+
+    private static func containsBinaryOperator(_ expr: String) -> Bool {
+        let trimmed = expr.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return false }
+        let afterLeadingSign = trimmed.dropFirst()
+        return afterLeadingSign.contains { "+-*/×÷".contains($0) }
     }
 
     // MARK: - Auto-Pair Punctuation & Candidate Merging
@@ -352,10 +370,12 @@ public final class InputCoordinator {
 
     private func commitTopCandidatesAndAppend(_ literal: String) -> CoordinatorOutput {
         var combined = ""
+        var missingClipboard = false
         if !currentPreedit.isEmpty {
             if let top = currentCandidates.first, top.index < 0,
-               case let .customPhrase(expanded, _) = virtualCandidates[top.index] {
+               case let .customPhrase(expanded, missing) = virtualCandidates[top.index] {
                 combined = expanded
+                missingClipboard = missing
                 clearComposition()
             } else {
                 for _ in 0..<16 {
@@ -383,7 +403,18 @@ public final class InputCoordinator {
             }
         }
         combined += literal
-        return stateOutput(textToInsert: combined.isEmpty ? nil : combined)
+        return stateOutput(
+            textToInsert: combined.isEmpty ? nil : combined,
+            missingClipboardForTemplate: missingClipboard
+        )
+    }
+
+    private func syncRawInputBufferFromPreedit(_ preedit: String) {
+        let stripped = preedit.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        rawInputBuffer = stripped
+        if !preedit.isEmpty {
+            rebuildMergedCandidates()
+        }
     }
 
     private func apply(_ output: EngineOutput) -> CoordinatorOutput {
@@ -413,8 +444,11 @@ public final class InputCoordinator {
             ? currentPreedit.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
             : rawInputBuffer
         if !lookupKey.isEmpty, let matches = customPhraseIndex[lookupKey] {
-            let clipText = clipboardTextProvider?()
-            for phrase in matches.prefix(3) {
+            let topMatches = Array(matches.prefix(3))
+            // Avoid reading UIPasteboard unless a matching phrase actually references {{clipboard}}.
+            let needsClipboard = topMatches.contains { $0.text.contains("{{clipboard}}") }
+            let clipText = needsClipboard ? clipboardTextProvider?() : nil
+            for phrase in topMatches {
                 let expanded = TemplateExpander.expand(phrase.text, clipboardText: clipText)
                 let idx = nextVirtualIndex
                 nextVirtualIndex -= 1

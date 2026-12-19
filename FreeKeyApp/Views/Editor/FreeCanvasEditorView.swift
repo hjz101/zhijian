@@ -36,11 +36,25 @@ final class LiveTestSession {
         try? FileManager.default.removeItem(at: tempUserDataDir)
     }
 
-    func start(preferredBuiltinSchemaId: String? = nil) {
-        start(forceBundled: false, preferredBuiltinSchemaId: preferredBuiltinSchemaId)
+    func start(
+        preferredBuiltinSchemaId: String? = nil,
+        autoPairPunctuation: Bool = true,
+        enableEmojiCandidates: Bool = true
+    ) {
+        start(
+            forceBundled: false,
+            preferredBuiltinSchemaId: preferredBuiltinSchemaId,
+            autoPairPunctuation: autoPairPunctuation,
+            enableEmojiCandidates: enableEmojiCandidates
+        )
     }
 
-    private func start(forceBundled: Bool, preferredBuiltinSchemaId: String? = nil) {
+    private func start(
+        forceBundled: Bool,
+        preferredBuiltinSchemaId: String? = nil,
+        autoPairPunctuation: Bool = true,
+        enableEmojiCandidates: Bool = true
+    ) {
         guard engine == nil, warmupTask == nil else { return }
         let fm = FileManager.default
         let bundledDir = Bundle.main.builtInPlugInsURL?
@@ -97,6 +111,8 @@ final class LiveTestSession {
         newCoordinator.customPhrases = FileManager.default.fileExists(atPath: phraseStore.fileURL.path)
             ? phraseStore.loadAll()
             : CustomPhraseStore.starterItems
+        newCoordinator.autoPairPunctuation = autoPairPunctuation
+        newCoordinator.enableEmojiCandidates = enableEmojiCandidates
         newCoordinator.isChineseActive = isChineseActive
         engine = newEngine
         coordinator = newCoordinator
@@ -121,7 +137,12 @@ final class LiveTestSession {
                     self.coordinator = nil
                     self.engine = nil
                     self.isEngineReady = false
-                    self.start(forceBundled: true, preferredBuiltinSchemaId: preferredBuiltinSchemaId)
+                    self.start(
+                        forceBundled: true,
+                        preferredBuiltinSchemaId: preferredBuiltinSchemaId,
+                        autoPairPunctuation: autoPairPunctuation,
+                        enableEmojiCandidates: enableEmojiCandidates
+                    )
                 } else {
                     self.warmupFailed = true
                     self.statusText = "拼音引擎加载失败，当前为直输模式"
@@ -364,7 +385,11 @@ struct FreeCanvasEditorView: View {
             if enteringTest {
                 viewModel.endKeyTransform()
                 viewModel.endBatchEdit()
-                testSession.start(preferredBuiltinSchemaId: viewModel.draft.canvas.defaultSchemaId)
+                testSession.start(
+                    preferredBuiltinSchemaId: viewModel.draft.canvas.defaultSchemaId,
+                    autoPairPunctuation: viewModel.draft.canvas.autoPairPunctuation,
+                    enableEmojiCandidates: viewModel.draft.canvas.enableEmojiCandidates
+                )
             } else {
                 testSession.stop()
             }

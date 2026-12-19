@@ -48,6 +48,8 @@ final class KeyboardViewController: UIInputViewController {
     private var loadedRimePackVersion: UInt64 = 0
     private var loadedRimePackID: UUID?
     private var loadedBuiltinSchemaId: String = BuiltinRimeSchema.pinyin.rawValue
+    private var lastSyncedIndexActivePackID: UUID?
+    private var lastSyncedIndexBuiltinSchemaId: String = BuiltinRimeSchema.pinyin.rawValue
     private var sessionOverrideExternalPackID: UUID?
     private var sessionOverrideBuiltinSchemaId: String?
     private var failedExternalPackVersion: UInt64?
@@ -141,7 +143,14 @@ final class KeyboardViewController: UIInputViewController {
         canvasView.onClearUnpinnedClipboard = { [weak self] in
             self?.handleClearUnpinnedClipboard()
         }
+        canvasView.onSelectClipboardEntry = { [weak self] entry in
+            guard let self else { return }
+            self.triggerFeedbackIfAllowed()
+            self.swipeDeleteUndoStack.removeAll(keepingCapacity: false)
+            self.forwardToEngineOrQueue(.insertText(entry.text))
+        }
         canvasView.onSelectEmoji = { [weak self] item in
+            self?.swipeDeleteUndoStack.removeAll(keepingCapacity: false)
             self?.recordRecentEmoji(item)
         }
         canvasView.onBackspaceSwipeDeleteWord = { [weak self] in
@@ -165,6 +174,7 @@ final class KeyboardViewController: UIInputViewController {
 
         keyboardView = canvasView
         heightConstraint = height
+        lastDocumentIdentifier = textDocumentProxy.documentIdentifier
 
         syncInputContext()
         syncFeedbackView()
@@ -246,10 +256,15 @@ final class KeyboardViewController: UIInputViewController {
         availablePresets = resolved.entries
         keyboardView?.availablePresets = resolved.entries
         if resolved.preset != currentPreset {
+            let schemaChanged = resolved.preset.canvas.defaultSchemaId != currentPreset.canvas.defaultSchemaId
             currentPreset = resolved.preset
             keyboardView?.preset = resolved.preset
             updateHeightConstraint()
             syncFeedbackView()
+            syncCoordinatorSettings()
+            if schemaChanged {
+                applyPresetDefaultSchemaIfNeeded(for: resolved.preset)
+            }
         }
     }
 
@@ -265,15 +280,37 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func applyPresetDefaultSchemaIfNeeded(for preset: KeyboardPreset) {
-        guard let targetSchema = preset.canvas.defaultSchemaId, !targetSchema.isEmpty else { return }
-        sessionOverrideBuiltinSchemaId = targetSchema
-        sessionOverrideExternalPackID = nil
-        if loadedRimePackID == nil, isEngineReady, let coordinator = inputCoordinator {
-            if coordinator.selectSchema(targetSchema) {
-                loadedBuiltinSchemaId = targetSchema
+        if let targetSchema = preset.canvas.defaultSchemaId, !targetSchema.isEmpty {
+            sessionOverrideBuiltinSchemaId = targetSchema
+            sessionOverrideExternalPackID = nil
+            if loadedRimePackID == nil, isEngineReady, let coordinator = inputCoordinator {
+                if coordinator.selectSchema(targetSchema) {
+                    loadedBuiltinSchemaId = targetSchema
+                }
+            } else {
+                rebuildEngineForCurrentSource(forceBundled: true)
             }
-        } else if loadedRimePackID != nil {
-            rebuildEngineForCurrentSource()
+            return
+        }
+
+        // Switching back to a preset with no pinned schema (e.g. T9 -> 26-key): restore global selection.
+        guard sessionOverrideBuiltinSchemaId != nil || sessionOverrideExternalPackID != nil else { return }
+        sessionOverrideBuiltinSchemaId = nil
+        sessionOverrideExternalPackID = nil
+        let index = rimePackStore?.loadIndex()
+        if let activePack = index?.activePackId {
+            if loadedRimePackID != activePack {
+                rebuildEngineForCurrentSource(forceBundled: false)
+            }
+        } else {
+            let targetSchema = index?.activeBuiltinSchemaId ?? BuiltinRimeSchema.pinyin.rawValue
+            if loadedRimePackID == nil, isEngineReady, let coordinator = inputCoordinator {
+                if coordinator.selectSchema(targetSchema) {
+                    loadedBuiltinSchemaId = targetSchema
+                }
+            } else {
+                rebuildEngineForCurrentSource(forceBundled: true)
+            }
         }
     }
 
@@ -344,18 +381,34 @@ final class KeyboardViewController: UIInputViewController {
         if index.version == loadedRimePackVersion && index.activePackId == loadedRimePackID {
             return
         }
-        // Main app updated dictionary selection/slots: clear session override and apply new config.
+        // Only clear session overrides if the user actually changed the active pack/schema in Main App
+        // (updating quickSlots alone bumps index.version without changing active selection).
+        let activeSelectionChanged = (index.activePackId != lastSyncedIndexActivePackID)
+            || (index.activeBuiltinSchemaId != lastSyncedIndexBuiltinSchemaId)
+        guard activeSelectionChanged else {
+            loadedRimePackVersion = index.version
+            return
+        }
         sessionOverrideExternalPackID = nil
         sessionOverrideBuiltinSchemaId = nil
 
         if index.activePackId == nil && loadedRimePackID == nil {
             let targetSchema = currentPreset.canvas.defaultSchemaId ?? index.activeBuiltinSchemaId
-            loadedRimePackVersion = index.version
-            if targetSchema != loadedBuiltinSchemaId, isEngineReady, let coordinator = inputCoordinator {
-                if coordinator.selectSchema(targetSchema) {
-                    loadedBuiltinSchemaId = targetSchema
-                }
+            if targetSchema == loadedBuiltinSchemaId {
+                loadedRimePackVersion = index.version
+                lastSyncedIndexActivePackID = index.activePackId
+                lastSyncedIndexBuiltinSchemaId = index.activeBuiltinSchemaId
+                return
             }
+            if isEngineReady, let coordinator = inputCoordinator, coordinator.selectSchema(targetSchema) {
+                loadedBuiltinSchemaId = targetSchema
+                loadedRimePackVersion = index.version
+                lastSyncedIndexActivePackID = index.activePackId
+                lastSyncedIndexBuiltinSchemaId = index.activeBuiltinSchemaId
+                return
+            }
+            // Engine still warming up or selectSchema failed: rebuild cleanly on the new schema.
+            rebuildEngineForCurrentSource(forceBundled: true)
             return
         }
         if failedExternalPackVersion == index.version && loadedRimePackID == nil {
@@ -385,6 +438,10 @@ final class KeyboardViewController: UIInputViewController {
 
         loadedRimePackVersion = resolved.indexVersion
         loadedRimePackID = resolved.packID
+        if let idx = rimePackStore?.loadIndex() {
+            lastSyncedIndexActivePackID = idx.activePackId
+            lastSyncedIndexBuiltinSchemaId = idx.activeBuiltinSchemaId
+        }
         if !resolved.isExternal {
             loadedBuiltinSchemaId = resolved.schemaId
         }
@@ -528,11 +585,14 @@ final class KeyboardViewController: UIInputViewController {
             handleLanguageToggle()
 
         case .character(let value):
+            swipeDeleteUndoStack.removeAll(keepingCapacity: false)
             handleCharacter(value)
 
         case .insertText(let rawText):
+            swipeDeleteUndoStack.removeAll(keepingCapacity: false)
             if rawText.contains("{{") {
-                let clip = hasFullAccess ? UIPasteboard.general.string : nil
+                let needsClip = rawText.contains("{{clipboard}}")
+                let clip = (needsClip && hasFullAccess) ? UIPasteboard.general.string : nil
                 let expanded = TemplateExpander.expand(rawText, clipboardText: clip)
                 if expanded.missingClipboard {
                     keyboardView?.showTransientBanner(Self.missingClipboardTemplateBanner)
@@ -543,6 +603,7 @@ final class KeyboardViewController: UIInputViewController {
             }
 
         case .backspace, .space, .enter:
+            swipeDeleteUndoStack.removeAll(keepingCapacity: false)
             forwardToEngineOrQueue(action)
         }
     }
@@ -632,6 +693,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func handleSelectCandidate(at index: Int) {
         guard isEngineReady, let coordinator = inputCoordinator else { return }
+        swipeDeleteUndoStack.removeAll(keepingCapacity: false)
         triggerFeedbackIfAllowed()
         applyCoordinatorOutput(coordinator.selectCandidate(at: index))
     }
@@ -643,6 +705,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func handleCursorMove(delta: Int) {
         guard delta != 0 else { return }
+        swipeDeleteUndoStack.removeAll(keepingCapacity: false)
         textDocumentProxy.adjustTextPosition(byCharacterOffset: delta)
     }
 
@@ -652,6 +715,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
+        swipeDeleteUndoStack.removeAll(keepingCapacity: false)
         forwardToEngineOrQueue(.insertText(text))
     }
 
@@ -714,18 +778,15 @@ final class KeyboardViewController: UIInputViewController {
 
     private func handleBackspaceSwipeDeleteWord() {
         triggerFeedbackIfAllowed()
-        if isEngineReady, let coordinator = inputCoordinator {
-            // If composing pinyin, a left swipe on backspace clears the entire preedit cleanly.
-            let beforeClear = coordinator.handle(.moveCursor(0))
-            if !beforeClear.preedit.isEmpty {
-                coordinator.clearComposition()
-                keyboardView?.updateComposition(
-                    preedit: "",
-                    candidates: [],
-                    isChineseActive: isCurrentKeyboardTypeAscii ? false : coordinator.isChineseActive
-                )
-                return
-            }
+        if isEngineReady, let coordinator = inputCoordinator, coordinator.hasActiveComposition {
+            // If composing pinyin or calculator expression, left swipe clears the whole composition cleanly.
+            coordinator.clearComposition()
+            keyboardView?.updateComposition(
+                preedit: "",
+                candidates: [],
+                isChineseActive: isCurrentKeyboardTypeAscii ? false : coordinator.isChineseActive
+            )
+            return
         }
         let context = textDocumentProxy.documentContextBeforeInput ?? ""
         let plan = SmartBackspaceEngine.wordDeletion(before: context)
@@ -742,6 +803,14 @@ final class KeyboardViewController: UIInputViewController {
     private func handleBackspaceSwipeUndo() {
         guard let restored = swipeDeleteUndoStack.popLast(), !restored.isEmpty else { return }
         triggerFeedbackIfAllowed()
+        if isEngineReady, let coordinator = inputCoordinator, coordinator.hasActiveComposition {
+            coordinator.clearComposition()
+            keyboardView?.updateComposition(
+                preedit: "",
+                candidates: [],
+                isChineseActive: isCurrentKeyboardTypeAscii ? false : coordinator.isChineseActive
+            )
+        }
         textDocumentProxy.insertText(restored)
     }
 
@@ -762,10 +831,10 @@ final class KeyboardViewController: UIInputViewController {
 
         switch nextSlot {
         case let .builtin(schemaId, name):
-            sessionOverrideExternalPackID = nil
-            sessionOverrideBuiltinSchemaId = schemaId
             if loadedRimePackID == nil, isEngineReady, let coordinator = inputCoordinator {
                 if coordinator.selectSchema(schemaId) {
+                    sessionOverrideExternalPackID = nil
+                    sessionOverrideBuiltinSchemaId = schemaId
                     loadedBuiltinSchemaId = schemaId
                     keyboardView?.updateComposition(
                         preedit: "",
@@ -775,16 +844,30 @@ final class KeyboardViewController: UIInputViewController {
                     keyboardView?.showTransientBanner("已切换：\(name)")
                 }
             } else {
+                sessionOverrideExternalPackID = nil
+                sessionOverrideBuiltinSchemaId = schemaId
                 rebuildEngineForCurrentSource(forceBundled: true)
                 keyboardView?.showTransientBanner("已切换：\(name)")
             }
 
         case let .external(packId):
-            let packName = index.packs.first(where: { $0.id == packId })?.name ?? "外部词库"
+            guard let store = rimePackStore,
+                  let summary = index.packs.first(where: { $0.id == packId }) else {
+                keyboardView?.showTransientBanner(Self.externalRimeFallbackBanner)
+                return
+            }
+            let packDir = store.packDirectory(id: packId)
+            let fm = FileManager.default
+            let valid = fm.fileExists(atPath: packDir.appendingPathComponent("default.yaml").path)
+                && Self.directorySizeBytes(at: packDir, fileManager: fm) <= RimePackStore.maxCompiledPackBytes
+            guard valid else {
+                keyboardView?.showTransientBanner(Self.externalRimeFallbackBanner)
+                return
+            }
             sessionOverrideExternalPackID = packId
             sessionOverrideBuiltinSchemaId = nil
             rebuildEngineForCurrentSource(forceBundled: false)
-            keyboardView?.showTransientBanner("已切换：\(packName)")
+            keyboardView?.showTransientBanner("已切换：\(summary.name)")
         }
     }
 

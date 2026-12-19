@@ -141,7 +141,7 @@ private struct CustomPhraseEditorSheet: View {
                         dismiss()
                     }
                     .disabled(
-                        code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        CustomPhrase(code: code, text: text).sanitized().code.isEmpty
                             || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
                 }

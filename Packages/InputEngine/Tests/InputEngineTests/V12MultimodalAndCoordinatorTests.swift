@@ -51,10 +51,14 @@ final class V12MultimodalAndCoordinatorTests: XCTestCase {
         XCTAssertEqual(candidates(for: "nihc").first, "你好")
         XCTAssertTrue(candidates(for: "vsgo").contains("中国"))
 
-        // 3. Ziranma Shuangpin (ni + h + ao(k) = nihk -> 你好; vsgo -> 中国)
+        // 3. Ziranma Shuangpin (ni + h + ao(k) = nihk -> 你好; vsgo -> 中国; -ian/-iao: tm -> 天, xc -> 小/笑)
         XCTAssertTrue(engine.selectSchema(BuiltinRimeSchema.ziranma.rawValue))
         XCTAssertEqual(candidates(for: "nihk").first, "你好")
         XCTAssertTrue(candidates(for: "vsgo").contains("中国"))
+        let zrmTian = candidates(for: "tm")
+        XCTAssertTrue(zrmTian.contains("天"), "Expected '天' for Ziranma 'tm' (-ian), got: \(zrmTian)")
+        let zrmXiao = candidates(for: "xc")
+        XCTAssertTrue(zrmXiao.contains("小") || zrmXiao.contains("笑"), "Expected '小' or '笑' for Ziranma 'xc' (-iao), got: \(zrmXiao)")
 
         // 4. T9 9-Key Pinyin (nihao -> 64426 -> 你好; dianhua -> 3426482 -> 电话; zhongguo -> 94664486 -> 中国)
         XCTAssertTrue(engine.selectSchema(BuiltinRimeSchema.t9.rawValue))
@@ -90,9 +94,15 @@ final class V12MultimodalAndCoordinatorTests: XCTestCase {
         try await engine.prepareIfNeeded()
 
         let coordinator = InputCoordinator(engine: engine)
+        var clipboardReadCount = 0
+        coordinator.clipboardTextProvider = {
+            clipboardReadCount += 1
+            return "CLIP_VAL"
+        }
         coordinator.customPhrases = [
             CustomPhrase(code: "yx", text: "me@freekey.dev", priority: 200),
             CustomPhrase(code: "rq", text: "今天:{{date}}", priority: 300),
+            CustomPhrase(code: "cp", text: "粘贴:{{clipboard}}", priority: 300),
         ]
 
         var out = CoordinatorOutput()
@@ -100,17 +110,27 @@ final class V12MultimodalAndCoordinatorTests: XCTestCase {
             out = coordinator.handle(.character(String(ch)))
         }
         XCTAssertEqual(out.candidates.first?.text, "me@freekey.dev")
+        XCTAssertEqual(clipboardReadCount, 0, "Must NOT read UIPasteboard when custom phrase lacks {{clipboard}}")
         let committed = coordinator.selectCandidate(at: out.candidates[0].index)
         XCTAssertEqual(committed.textToInsert, "me@freekey.dev")
         XCTAssertEqual(committed.preedit, "")
 
-        // Dynamic date template expands on commit.
+        // Dynamic date template expands without touching clipboard.
         for ch in "rq" {
             out = coordinator.handle(.character(String(ch)))
         }
+        XCTAssertEqual(clipboardReadCount, 0)
         XCTAssertTrue(out.candidates.first?.text.hasPrefix("今天:20") == true)
         let dateCommit = coordinator.selectCandidate(at: out.candidates[0].index)
         XCTAssertTrue(dateCommit.textToInsert?.hasPrefix("今天:20") == true)
+
+        // Only a phrase containing {{clipboard}} invokes clipboardTextProvider.
+        for ch in "cp" {
+            out = coordinator.handle(.character(String(ch)))
+        }
+        XCTAssertGreaterThanOrEqual(clipboardReadCount, 1)
+        XCTAssertEqual(out.candidates.first?.text, "粘贴:CLIP_VAL")
+        coordinator.clearComposition()
     }
 
     func testInlineCalculatorModeEvaluatesAndPassesThroughStandaloneEquals() async throws {
@@ -143,9 +163,19 @@ final class V12MultimodalAndCoordinatorTests: XCTestCase {
         // Standalone "=" followed by space outputs "= " without swallowing "=".
         let eq = coordinator.handle(.character("="))
         XCTAssertEqual(eq.preedit, "=")
+        XCTAssertTrue(coordinator.hasActiveComposition)
         let afterSpace = coordinator.handle(.space)
         XCTAssertEqual(afterSpace.textToInsert, "= ")
         XCTAssertEqual(afterSpace.preedit, "")
+
+        // Plain assignment like "=30 " (no binary operator) must NOT swallow "=" into "30".
+        for ch in "=30" {
+            out = coordinator.handle(.character(String(ch)))
+        }
+        XCTAssertTrue(out.candidates.isEmpty, "Single number without operator must not emit calculator candidates")
+        let assignSpace = coordinator.handle(.space)
+        XCTAssertEqual(assignSpace.textToInsert, "=30 ")
+        XCTAssertEqual(assignSpace.preedit, "")
     }
 
     func testAutoPairPunctuationAndEmojiCandidateInjection() async throws {
