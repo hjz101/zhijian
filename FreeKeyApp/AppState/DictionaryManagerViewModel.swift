@@ -11,6 +11,8 @@ final class DictionaryManagerViewModel {
 
     private(set) var packs: [RimePackSummary] = []
     private(set) var activePackId: UUID?
+    private(set) var activeBuiltinSchemaId: String = BuiltinRimeSchema.pinyin.rawValue
+    private(set) var quickSlots: [RimeSchemaSlot] = RimeSchemaSlot.defaultSlots
     private(set) var isImporting: Bool = false
     var lastErrorMessage: String?
     var lastSuccessMessage: String?
@@ -28,6 +30,8 @@ final class DictionaryManagerViewModel {
         let index = store.loadIndex()
         packs = index.packs
         activePackId = index.activePackId
+        activeBuiltinSchemaId = index.activeBuiltinSchemaId
+        quickSlots = index.quickSlots
     }
 
     func activate(id: UUID?) {
@@ -36,8 +40,47 @@ final class DictionaryManagerViewModel {
             let index = try store.setActivePack(id: id)
             packs = index.packs
             activePackId = index.activePackId
+            activeBuiltinSchemaId = index.activeBuiltinSchemaId
+            quickSlots = index.quickSlots
         } catch {
             lastErrorMessage = "切换词库失败：\(error.localizedDescription)"
+        }
+    }
+
+    func activateBuiltinSchema(_ schema: BuiltinRimeSchema) {
+        do {
+            lastErrorMessage = nil
+            let index = try store.setActiveBuiltinSchema(schema.rawValue)
+            packs = index.packs
+            activePackId = index.activePackId
+            activeBuiltinSchemaId = index.activeBuiltinSchemaId
+            quickSlots = index.quickSlots
+        } catch {
+            lastErrorMessage = "切换内置方案失败：\(error.localizedDescription)"
+        }
+    }
+
+    func toggleQuickSlot(_ slot: RimeSchemaSlot) {
+        var updated = quickSlots
+        if let existingIdx = updated.firstIndex(of: slot) {
+            guard updated.count > 1 else {
+                lastErrorMessage = "至少保留 1 个快捷轮切方案。"
+                return
+            }
+            updated.remove(at: existingIdx)
+        } else {
+            guard updated.count < 3 else {
+                lastErrorMessage = "快捷轮切槽位最多支持 3 个方案，请先取消一个再添加。"
+                return
+            }
+            updated.append(slot)
+        }
+        do {
+            lastErrorMessage = nil
+            let index = try store.setQuickSlots(updated)
+            quickSlots = index.quickSlots
+        } catch {
+            lastErrorMessage = "保存快捷槽位失败：\(error.localizedDescription)"
         }
     }
 
@@ -47,6 +90,8 @@ final class DictionaryManagerViewModel {
             let index = try store.deletePack(id: id)
             packs = index.packs
             activePackId = index.activePackId
+            activeBuiltinSchemaId = index.activeBuiltinSchemaId
+            quickSlots = index.quickSlots
         } catch {
             lastErrorMessage = "删除词库失败：\(error.localizedDescription)"
         }

@@ -36,24 +36,26 @@ final class LiveTestSession {
         try? FileManager.default.removeItem(at: tempUserDataDir)
     }
 
-    func start() {
-        start(forceBundled: false)
+    func start(preferredBuiltinSchemaId: String? = nil) {
+        start(forceBundled: false, preferredBuiltinSchemaId: preferredBuiltinSchemaId)
     }
 
-    private func start(forceBundled: Bool) {
+    private func start(forceBundled: Bool, preferredBuiltinSchemaId: String? = nil) {
         guard engine == nil, warmupTask == nil else { return }
         let fm = FileManager.default
         let bundledDir = Bundle.main.builtInPlugInsURL?
             .appendingPathComponent("FreeKeyExtension.appex/RimeData", isDirectory: true)
 
         var selectedDir: URL?
-        var selectedSchema = "freekey_pinyin"
+        var selectedSchema = preferredBuiltinSchemaId ?? BuiltinRimeSchema.pinyin.rawValue
         var selectedPackName: String?
         var usingExternal = false
 
-        if !forceBundled {
-            let packStore = RimePackStore(rootDirectory: PresetGalleryStore.defaultStorageRootURL())
-            let index = packStore.loadIndex()
+        let rootURL = PresetGalleryStore.defaultStorageRootURL()
+        let packStore = RimePackStore(rootDirectory: rootURL)
+        let index = packStore.loadIndex()
+
+        if !forceBundled, preferredBuiltinSchemaId == nil {
             if let activeID = index.activePackId,
                let summary = index.packs.first(where: { $0.id == activeID }) {
                 let packDir = packStore.packDirectory(id: activeID)
@@ -64,6 +66,8 @@ final class LiveTestSession {
                     selectedPackName = summary.name
                     usingExternal = true
                 }
+            } else {
+                selectedSchema = index.activeBuiltinSchemaId
             }
         }
 
@@ -71,7 +75,6 @@ final class LiveTestSession {
            let bundledDir,
            fm.fileExists(atPath: bundledDir.appendingPathComponent("default.yaml").path) {
             selectedDir = bundledDir
-            selectedSchema = "freekey_pinyin"
             usingExternal = false
         }
 
@@ -90,6 +93,10 @@ final class LiveTestSession {
         )
         let newEngine = RimeInputEngine(configuration: config)
         let newCoordinator = InputCoordinator(engine: newEngine)
+        let phraseStore = CustomPhraseStore(rootDirectory: rootURL)
+        newCoordinator.customPhrases = FileManager.default.fileExists(atPath: phraseStore.fileURL.path)
+            ? phraseStore.loadAll()
+            : CustomPhraseStore.starterItems
         newCoordinator.isChineseActive = isChineseActive
         engine = newEngine
         coordinator = newCoordinator
@@ -114,7 +121,7 @@ final class LiveTestSession {
                     self.coordinator = nil
                     self.engine = nil
                     self.isEngineReady = false
-                    self.start(forceBundled: true)
+                    self.start(forceBundled: true, preferredBuiltinSchemaId: preferredBuiltinSchemaId)
                 } else {
                     self.warmupFailed = true
                     self.statusText = "拼音引擎加载失败，当前为直输模式"
@@ -279,6 +286,9 @@ final class LiveTestSession {
         }
         if let inserted = output.textToInsert, !inserted.isEmpty {
             insertAtCursor(inserted)
+            if output.cursorOffsetAfterInsert != 0 {
+                moveCursor(delta: output.cursorOffsetAfterInsert)
+            }
         }
         preedit = output.preedit
         candidates = output.candidates
@@ -354,7 +364,7 @@ struct FreeCanvasEditorView: View {
             if enteringTest {
                 viewModel.endKeyTransform()
                 viewModel.endBatchEdit()
-                testSession.start()
+                testSession.start(preferredBuiltinSchemaId: viewModel.draft.canvas.defaultSchemaId)
             } else {
                 testSession.stop()
             }

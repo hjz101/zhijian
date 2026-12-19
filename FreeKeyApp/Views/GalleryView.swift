@@ -76,13 +76,30 @@ struct GalleryView: View {
                     }
 
                     NavigationLink {
+                        CustomPhrasesView()
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("个人快捷码与造词")
+                                    .font(.subheadline.weight(.medium))
+                                Text("输入缩写直出首位候选，支持 {{date}}/{{time}} 动态变量")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "bolt.badge.a")
+                                .foregroundStyle(.tint)
+                        }
+                    }
+
+                    NavigationLink {
                         DictionaryManagerView()
                     } label: {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("词库管理（Rime）")
+                                Text("词库与多方案管理（Rime）")
                                     .font(.subheadline.weight(.medium))
-                                Text("内置 6.5 万词高频简体 · 支持导入 .zip / .dict.yaml")
+                                Text("内置全拼/小鹤/自然码/九宫格 · 支持导入 .zip / .dict.yaml")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }

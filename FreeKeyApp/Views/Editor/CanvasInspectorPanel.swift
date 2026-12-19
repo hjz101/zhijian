@@ -98,6 +98,58 @@ struct CanvasInspectorPanel: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+
+                    Toggle(
+                        isOn: Binding(
+                            get: { viewModel.draft.canvas.autoPairPunctuation },
+                            set: { enabled in
+                                viewModel.mutateDraft { $0.canvas.autoPairPunctuation = enabled }
+                            }
+                        )
+                    ) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("括号与引号自动配对居中")
+                                .font(.subheadline)
+                            Text("输入 （、【、\" 等左符号时自动补齐右符号并居中光标")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Toggle(
+                        isOn: Binding(
+                            get: { viewModel.draft.canvas.enableEmojiCandidates },
+                            set: { enabled in
+                                viewModel.mutateDraft { $0.canvas.enableEmojiCandidates = enabled }
+                            }
+                        )
+                    ) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("中文拼音联想 Emoji")
+                                .font(.subheadline)
+                            Text("在候选栏第 2–3 位智能推荐匹配 Emoji，不抢占中文首选")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Picker(
+                        "预设专属输入方案",
+                        selection: Binding(
+                            get: { viewModel.draft.canvas.defaultSchemaId ?? "" },
+                            set: { newValue in
+                                viewModel.mutateDraft {
+                                    $0.canvas.defaultSchemaId = newValue.isEmpty ? nil : newValue
+                                }
+                            }
+                        )
+                    ) {
+                        Text("跟随全局词库设置").tag("")
+                        ForEach(BuiltinRimeSchema.allCases) { schema in
+                            Text(schema.displayName).tag(schema.rawValue)
+                        }
+                    }
+                    .pickerStyle(.menu)
                 }
                 .padding(.vertical, 4)
             }
