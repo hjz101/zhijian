@@ -29,12 +29,17 @@ final class KeyboardViewController: UIInputViewController {
     private static let maxRecentEmojis = 24
     private static let heatmapFlushThreshold = 20
 
+    private var appGroupContainerURL: URL?
     private var presetStore: PresetLibraryStore?
     private var snippetStore: SnippetStore?
     private var customPhraseStore: CustomPhraseStore?
     private var rimePackStore: RimePackStore?
     private var heatmapStore: TouchHeatmapStore?
+    private var aiSettingsStore: AISettingsStore?
     private var clipboardStore: ClipboardHistoryStore?
+    private var aiTask: Task<Void, Never>?
+    private var capturedAIRawSuffix: String = ""
+    private var capturedAIFromPreedit: Bool = false
     private var pendingHeatmapSamples: [(keyId: UUID, layerId: LayerId, dx: Double, dy: Double)] = []
     private var currentPreset: KeyboardPreset = StarterTemplates.standard26Key()
     private var availablePresets: [PresetSummary] = []
@@ -86,11 +91,13 @@ final class KeyboardViewController: UIInputViewController {
         if let containerURL = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: Self.appGroupIdentifier
         ) {
+            appGroupContainerURL = containerURL
             presetStore = PresetLibraryStore(rootDirectory: containerURL)
             snippetStore = SnippetStore(rootDirectory: containerURL)
             customPhraseStore = CustomPhraseStore(rootDirectory: containerURL)
             rimePackStore = RimePackStore(rootDirectory: containerURL)
             heatmapStore = TouchHeatmapStore(rootDirectory: containerURL)
+            aiSettingsStore = AISettingsStore(rootDirectory: containerURL)
         }
 
         let appSupportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -190,6 +197,39 @@ final class KeyboardViewController: UIInputViewController {
         canvasView.textEditOverlay.onInsertNewline = { [weak self] in
             self?.handleKeyAction(.enter)
         }
+        canvasView.translationOverlay.onSelectTargetLanguage = { [weak self] lang in
+            self?.saveSelectedTranslationLanguage(lang)
+        }
+        canvasView.translationOverlay.onRefreshContext = { [weak self] in
+            self?.prepareTranslationOverlayContext()
+        }
+        canvasView.translationOverlay.onRequestTranslate = { [weak self] sourceText, targetLang in
+            self?.runLiveTranslation(sourceText: sourceText, targetLanguage: targetLang)
+        }
+        canvasView.translationOverlay.onReplaceText = { [weak self] original, replacement in
+            self?.applyAIOverlayReplacement(original: original, replacement: replacement)
+        }
+        canvasView.translationOverlay.onAppendText = { [weak self] output in
+            self?.applyAIOverlayAppend(output)
+        }
+        canvasView.translationOverlay.onCancel = { [weak self] in
+            self?.cancelActiveAITask()
+        }
+        canvasView.aiAssistOverlay.onRefreshContext = { [weak self] in
+            self?.prepareAIAssistOverlayContext()
+        }
+        canvasView.aiAssistOverlay.onSelectPrompt = { [weak self] preset, sourceText in
+            self?.runAIAssist(preset: preset, sourceText: sourceText)
+        }
+        canvasView.aiAssistOverlay.onReplaceText = { [weak self] original, replacement in
+            self?.applyAIOverlayReplacement(original: original, replacement: replacement)
+        }
+        canvasView.aiAssistOverlay.onAppendText = { [weak self] output in
+            self?.applyAIOverlayAppend(output)
+        }
+        canvasView.aiAssistOverlay.onCancel = { [weak self] in
+            self?.cancelActiveAITask()
+        }
         canvasView.onCaptureClipboard = { [weak self] in
             self?.handleCaptureClipboard()
         }
@@ -263,6 +303,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        cancelActiveAITask()
         flushPendingHeatmapSamples()
         swipeDeleteUndoStack.removeAll(keepingCapacity: false)
     }
@@ -305,6 +346,7 @@ final class KeyboardViewController: UIInputViewController {
 
     deinit {
         engineWarmupTask?.cancel()
+        aiTask?.cancel()
     }
 
     // MARK: - Preset Loading & Arbitration (Read-Only App Group)
@@ -688,6 +730,16 @@ final class KeyboardViewController: UIInputViewController {
 
         case .toggleFloatingMode:
             toggleFloatingMode()
+
+        case .openTranslationPanel:
+            // Refresh context & config right before FreeCanvasKeyboardView toggles the translation overlay.
+            cancelActiveAITask()
+            prepareTranslationOverlayContext()
+
+        case .openAIAssistPanel:
+            // Refresh context & prompts right before FreeCanvasKeyboardView toggles the AI assist overlay.
+            cancelActiveAITask()
+            prepareAIAssistOverlayContext()
 
         case .toggleTraditionalChinese:
             handleToggleTraditionalChinese()
@@ -1219,6 +1271,191 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView?.clipboardEntries = clipboardStore?.loadEntries() ?? []
     }
 
+    // MARK: - F12 Translation & F13 AI Writing Assistant
+
+    private func loadAISettings() -> AISettingsConfig {
+        aiSettingsStore?.load() ?? AISettingsConfig()
+    }
+
+    private func captureExplicitAIContext(maxCharacters: Int) -> String {
+        if let coordinator = inputCoordinator, coordinator.hasActiveComposition, !coordinator.currentPreedit.isEmpty {
+            capturedAIFromPreedit = true
+            capturedAIRawSuffix = coordinator.currentPreedit
+            return AIAssistService.clippedContext(coordinator.currentPreedit, maxCharacters: maxCharacters)
+        }
+        capturedAIFromPreedit = false
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        let limit = max(AISettingsConfig.contextCharRange.lowerBound, min(maxCharacters, AISettingsConfig.contextCharRange.upperBound))
+        let rawSlice = before.count > limit ? String(before.suffix(limit)) : before
+        let trimmed = rawSlice.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            capturedAIRawSuffix = ""
+            return ""
+        }
+        // Keep exact suffix from the start of the trimmed content to the cursor (preserving trailing spaces/newlines for exact replacement).
+        if let range = rawSlice.range(of: trimmed, options: .backwards) {
+            capturedAIRawSuffix = String(rawSlice[range.lowerBound...])
+        } else {
+            capturedAIRawSuffix = trimmed
+        }
+        return trimmed
+    }
+
+    private func prepareTranslationOverlayContext() {
+        let config = loadAISettings()
+        let source = captureExplicitAIContext(maxCharacters: config.maxContextCharacters)
+        keyboardView?.translationOverlay.resetTransientOutput()
+        keyboardView?.translationOverlay.configure(
+            sourceText: source,
+            targetLanguage: config.targetLanguage,
+            isDarkAppearance: isDarkInterface
+        )
+    }
+
+    private func prepareAIAssistOverlayContext() {
+        let config = loadAISettings()
+        let source = captureExplicitAIContext(maxCharacters: config.maxContextCharacters)
+        keyboardView?.aiAssistOverlay.resetTransientOutput()
+        keyboardView?.aiAssistOverlay.configure(
+            contextText: source,
+            presets: config.customPrompts,
+            isDarkAppearance: isDarkInterface
+        )
+    }
+
+    private func saveSelectedTranslationLanguage(_ language: TranslationLanguage) {
+        var config = loadAISettings()
+        config.targetLanguage = language
+        try? aiSettingsStore?.save(config)
+    }
+
+    private func cancelActiveAITask() {
+        aiTask?.cancel()
+        aiTask = nil
+    }
+
+    private func runLiveTranslation(sourceText: String, targetLanguage: TranslationLanguage) {
+        cancelActiveAITask()
+        let config = loadAISettings()
+        let effectiveSource = sourceText.isEmpty
+            ? captureExplicitAIContext(maxCharacters: config.maxContextCharacters)
+            : sourceText
+        let apiKey = AISecretVault.loadAIKey(rootDirectory: appGroupContainerURL)
+        let fullAccess = hasFullAccess
+
+        keyboardView?.translationOverlay.configure(
+            sourceText: effectiveSource,
+            targetLanguage: targetLanguage,
+            isDarkAppearance: isDarkInterface
+        )
+        keyboardView?.translationOverlay.setLoading(true)
+
+        aiTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await AIAssistService.translate(
+                    text: effectiveSource,
+                    targetLanguage: targetLanguage,
+                    config: config,
+                    apiKey: apiKey,
+                    hasFullAccess: fullAccess
+                )
+                guard !Task.isCancelled else { return }
+                self.keyboardView?.translationOverlay.setResult(result.outputText, engineLabel: result.engineLabel)
+            } catch let aiErr as AIServiceError {
+                guard !Task.isCancelled else { return }
+                self.keyboardView?.translationOverlay.setError(aiErr.userMessage)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.keyboardView?.translationOverlay.setError(error.localizedDescription)
+            }
+        }
+    }
+
+    private func runAIAssist(preset: AIPromptPreset, sourceText: String) {
+        cancelActiveAITask()
+        let config = loadAISettings()
+        let effectiveSource = sourceText.isEmpty
+            ? captureExplicitAIContext(maxCharacters: config.maxContextCharacters)
+            : sourceText
+        let apiKey = AISecretVault.loadAIKey(rootDirectory: appGroupContainerURL)
+        let fullAccess = hasFullAccess
+
+        keyboardView?.aiAssistOverlay.configure(
+            contextText: effectiveSource,
+            presets: config.customPrompts,
+            isDarkAppearance: isDarkInterface
+        )
+        keyboardView?.aiAssistOverlay.setLoading(true, preset: preset)
+
+        aiTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await AIAssistService.assist(
+                    text: effectiveSource,
+                    preset: preset,
+                    config: config,
+                    apiKey: apiKey,
+                    hasFullAccess: fullAccess
+                )
+                guard !Task.isCancelled else { return }
+                self.keyboardView?.aiAssistOverlay.setResult(result.outputText, engineLabel: result.engineLabel)
+            } catch let aiErr as AIServiceError {
+                guard !Task.isCancelled else { return }
+                self.keyboardView?.aiAssistOverlay.setError(aiErr.userMessage)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.keyboardView?.aiAssistOverlay.setError(error.localizedDescription)
+            }
+        }
+    }
+
+    private func applyAIOverlayReplacement(original: String, replacement: String) {
+        cancelActiveAITask()
+        triggerFeedbackIfAllowed()
+        if capturedAIFromPreedit, let coordinator = inputCoordinator, coordinator.hasActiveComposition {
+            coordinator.clearComposition()
+            keyboardView?.updateComposition(
+                preedit: "",
+                candidates: [],
+                isChineseActive: isCurrentKeyboardTypeAscii ? false : coordinator.isChineseActive
+            )
+            textDocumentProxy.insertText(replacement)
+            capturedAIRawSuffix = ""
+            capturedAIFromPreedit = false
+            keyboardView?.dismissAllOverlays()
+            return
+        }
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        let targetSuffix = !capturedAIRawSuffix.isEmpty ? capturedAIRawSuffix : original
+        guard !targetSuffix.isEmpty, before.hasSuffix(targetSuffix) else {
+            keyboardView?.showTransientBanner("原文已变动，未覆盖原文本（可点「追加上屏」）")
+            return
+        }
+        for _ in 0..<targetSuffix.count {
+            textDocumentProxy.deleteBackward()
+        }
+        textDocumentProxy.insertText(replacement)
+        capturedAIRawSuffix = ""
+        capturedAIFromPreedit = false
+        keyboardView?.dismissAllOverlays()
+    }
+
+    private func applyAIOverlayAppend(_ output: String) {
+        cancelActiveAITask()
+        triggerFeedbackIfAllowed()
+        if let coordinator = inputCoordinator, coordinator.hasActiveComposition {
+            coordinator.clearComposition()
+            keyboardView?.updateComposition(
+                preedit: "",
+                candidates: [],
+                isChineseActive: isCurrentKeyboardTypeAscii ? false : coordinator.isChineseActive
+            )
+        }
+        textDocumentProxy.insertText(output)
+        keyboardView?.dismissAllOverlays()
+    }
+
     private func applyCoordinatorOutput(_ output: CoordinatorOutput) {
         if output.deleteBackwardCount > 0 {
             if output.deleteBackwardCount == 1,
@@ -1260,6 +1497,17 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private var isCurrentKeyboardTypeAscii: Bool {
+        if textDocumentProxy.isSecureTextEntry == true {
+            return true
+        }
+        if let contentType = textDocumentProxy.textContentType {
+            switch contentType {
+            case .password, .newPassword, .oneTimeCode, .emailAddress, .URL, .username:
+                return true
+            default:
+                break
+            }
+        }
         switch textDocumentProxy.keyboardType {
         case .asciiCapable,
              .URL,
@@ -1280,7 +1528,8 @@ final class KeyboardViewController: UIInputViewController {
         let isLandscape = traitCollection.verticalSizeClass == .compact
             || (view.bounds.width > 0 && view.bounds.width > view.bounds.height && traitCollection.userInterfaceIdiom == .phone)
         let canvasHeight = isLandscape ? currentPreset.canvas.landscapeHeight : currentPreset.canvas.portraitHeight
-        let dragBarExtra: CGFloat = floatingState.isEnabled ? FloatingLayoutCalculator.dragBarHeightPt : 0
+        let canFloat = floatingState.isEnabled && (view.bounds.width == 0 || view.bounds.width >= FloatingLayoutCalculator.minContainerWidthPt)
+        let dragBarExtra: CGFloat = canFloat ? FloatingLayoutCalculator.dragBarHeightPt : 0
         return CGFloat(currentPreset.canvas.topBarHeight + canvasHeight) + dragBarExtra
     }
 

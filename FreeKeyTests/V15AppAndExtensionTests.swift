@@ -2,7 +2,7 @@ import Foundation
 import InputEngine
 import KeyboardCore
 import Testing
-@testable import FreeKey
+@testable import FreeKeyApp
 
 @Suite("FreeKey v1.5 App & LiveTestSession Integration Tests")
 @MainActor
@@ -62,8 +62,8 @@ struct V15AppAndExtensionTests {
         #expect(decoded.canvas.unicodeFontStyle == .monospace)
         #expect(decoded.canvas.fuzzyPinyin == FuzzyPinyinConfig(zZh: true, nL: true, anAng: true))
 
-        let share = try PresetShareCodec.encodeToString(preset)
-        let restored = try PresetShareCodec.decodeFromString(share)
+        let share = try PresetShareCodec.encode(preset)
+        let restored = try PresetShareCodec.decode(share)
         #expect(restored.canvas.autoSpaceBetweenCJKAndASCII == true)
         #expect(restored.canvas.traditionalChineseEnabled == true)
         #expect(restored.canvas.unicodeFontStyle == .monospace)

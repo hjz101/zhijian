@@ -73,7 +73,7 @@ public final class InputCoordinator {
     }
 
     private var customPhraseIndex: [String: [CustomPhrase]] = [:]
-    private var currentPreedit: String = ""
+    public private(set) var currentPreedit: String = ""
     private var currentCandidates: [CandidateItem] = []
     private var rimeCandidates: [CandidateItem] = []
     private var virtualCandidates: [Int: VirtualCandidate] = [:]
@@ -267,7 +267,9 @@ public final class InputCoordinator {
              .cycleInputSchema,
              .toggleTrackpad,
              .openTextEditPanel,
-             .toggleFloatingMode:
+             .toggleFloatingMode,
+             .openTranslationPanel,
+             .openAIAssistPanel:
             return stateOutput()
         }
     }
@@ -678,6 +680,35 @@ public final class InputCoordinator {
         // 2. Append Rime candidates (converted to Traditional if enabled).
         let customCount = merged.count
         merged.append(contentsOf: rimeCandidates.map(displayCandidate))
+
+        // 2b. Runtime Fuzzy Pinyin lookup merge (F01, full pinyin schema only).
+        if fuzzyPinyin.hasAnyEnabled,
+           !isAsciiContext,
+           engine.isChineseActive,
+           engine.activeSchemaId == BuiltinRimeSchema.pinyin.rawValue,
+           !lookupKey.isEmpty {
+            let fuzzyInputs = fuzzyPinyin.alternativePinyinInputs(for: lookupKey, limit: 3)
+            if !fuzzyInputs.isEmpty {
+                var seenTexts = Set(merged.map(\.text))
+                var fuzzyItems: [CandidateItem] = []
+                for alt in fuzzyInputs {
+                    for cand in engine.lookupCandidates(forInput: alt, limit: 3) {
+                        let displayed = convertScriptIfNeeded(cand.text)
+                        guard seenTexts.insert(displayed).inserted else { continue }
+                        let idx = nextVirtualIndex
+                        nextVirtualIndex -= 1
+                        virtualCandidates[idx] = .formatConversion(text: cand.text)
+                        fuzzyItems.append(CandidateItem(index: idx, text: displayed))
+                        if fuzzyItems.count >= 4 { break }
+                    }
+                    if fuzzyItems.count >= 4 { break }
+                }
+                if !fuzzyItems.isEmpty {
+                    let insertPos = min(customCount + (rimeCandidates.isEmpty ? 0 : 1), merged.count)
+                    merged.insert(contentsOf: fuzzyItems, at: insertPos)
+                }
+            }
+        }
 
         // 3. Inject up to 2 matching Emojis at slots 2-3 (never displacing index 0 Chinese text).
         if enableEmojiCandidates, !isAsciiContext, engine.isChineseActive {

@@ -337,6 +337,8 @@ public final class FreeCanvasKeyboardView: UIView {
     public let emojiOverlay = EmojiOverlayView()
     public let trackpadOverlay = TrackpadOverlayView()
     public let textEditOverlay = TextEditOverlayView()
+    public let translationOverlay = TranslationOverlayView()
+    public let aiAssistOverlay = AIAssistOverlayView()
     public let longPressCandidatePopup = LongPressCandidatePopupView()
 
     /// Canvas bounds beneath the fixed top bar, in this view's coordinate space.
@@ -437,6 +439,8 @@ public final class FreeCanvasKeyboardView: UIView {
             emojiOverlay.isHidden = true
             trackpadOverlay.isHidden = true
             textEditOverlay.isHidden = true
+            translationOverlay.isHidden = true
+            aiAssistOverlay.isHidden = true
         }
         presetSwitcherOverlay.configure(
             presets: availablePresets,
@@ -456,11 +460,7 @@ public final class FreeCanvasKeyboardView: UIView {
     }
 
     public func presentSnippetOverlay() {
-        presetSwitcherOverlay.isHidden = true
-        clipboardOverlay.isHidden = true
-        emojiOverlay.isHidden = true
-        trackpadOverlay.isHidden = true
-        textEditOverlay.isHidden = true
+        dismissAllOverlays()
         snippetOverlay.configure(snippets: snippets, isDarkAppearance: isDarkAppearance)
         snippetOverlay.isHidden = false
         bringSubviewToFront(snippetOverlay)
@@ -469,11 +469,7 @@ public final class FreeCanvasKeyboardView: UIView {
     }
 
     public func presentClipboardOverlay() {
-        presetSwitcherOverlay.isHidden = true
-        snippetOverlay.isHidden = true
-        emojiOverlay.isHidden = true
-        trackpadOverlay.isHidden = true
-        textEditOverlay.isHidden = true
+        dismissAllOverlays()
         clipboardOverlay.configure(entries: clipboardEntries, isDarkAppearance: isDarkAppearance)
         clipboardOverlay.isHidden = false
         bringSubviewToFront(clipboardOverlay)
@@ -482,11 +478,7 @@ public final class FreeCanvasKeyboardView: UIView {
     }
 
     public func presentEmojiOverlay() {
-        presetSwitcherOverlay.isHidden = true
-        snippetOverlay.isHidden = true
-        clipboardOverlay.isHidden = true
-        trackpadOverlay.isHidden = true
-        textEditOverlay.isHidden = true
+        dismissAllOverlays()
         emojiOverlay.configure(recentItems: recentEmojis, isDarkAppearance: isDarkAppearance)
         emojiOverlay.isHidden = false
         bringSubviewToFront(emojiOverlay)
@@ -495,11 +487,7 @@ public final class FreeCanvasKeyboardView: UIView {
     }
 
     public func presentTrackpadOverlay() {
-        presetSwitcherOverlay.isHidden = true
-        snippetOverlay.isHidden = true
-        clipboardOverlay.isHidden = true
-        emojiOverlay.isHidden = true
-        textEditOverlay.isHidden = true
+        dismissAllOverlays()
         trackpadOverlay.configure(isDarkAppearance: isDarkAppearance)
         trackpadOverlay.isHidden = false
         bringSubviewToFront(trackpadOverlay)
@@ -508,14 +496,28 @@ public final class FreeCanvasKeyboardView: UIView {
     }
 
     public func presentTextEditOverlay() {
-        presetSwitcherOverlay.isHidden = true
-        snippetOverlay.isHidden = true
-        clipboardOverlay.isHidden = true
-        emojiOverlay.isHidden = true
-        trackpadOverlay.isHidden = true
+        dismissAllOverlays()
         textEditOverlay.configure(isDarkAppearance: isDarkAppearance)
         textEditOverlay.isHidden = false
         bringSubviewToFront(textEditOverlay)
+        resetTouchesAndTimers()
+        setNeedsLayout()
+    }
+
+    public func presentTranslationOverlay() {
+        dismissAllOverlays()
+        translationOverlay.applyAppearance(isDarkAppearance: isDarkAppearance)
+        translationOverlay.isHidden = false
+        bringSubviewToFront(translationOverlay)
+        resetTouchesAndTimers()
+        setNeedsLayout()
+    }
+
+    public func presentAIAssistOverlay() {
+        dismissAllOverlays()
+        aiAssistOverlay.applyAppearance(isDarkAppearance: isDarkAppearance)
+        aiAssistOverlay.isHidden = false
+        bringSubviewToFront(aiAssistOverlay)
         resetTouchesAndTimers()
         setNeedsLayout()
     }
@@ -527,6 +529,8 @@ public final class FreeCanvasKeyboardView: UIView {
         emojiOverlay.isHidden = true
         trackpadOverlay.isHidden = true
         textEditOverlay.isHidden = true
+        translationOverlay.isHidden = true
+        aiAssistOverlay.isHidden = true
     }
 
     public func handleMemoryWarning() {
@@ -632,6 +636,8 @@ public final class FreeCanvasKeyboardView: UIView {
         emojiOverlay.frame = overlayFrame
         trackpadOverlay.frame = overlayFrame
         textEditOverlay.frame = overlayFrame
+        translationOverlay.frame = overlayFrame
+        aiAssistOverlay.frame = overlayFrame
 
         syncBackground(force: false)
         updateKeyLayers()
@@ -644,6 +650,8 @@ public final class FreeCanvasKeyboardView: UIView {
             || !emojiOverlay.isHidden
             || !trackpadOverlay.isHidden
             || !textEditOverlay.isHidden
+            || !translationOverlay.isHidden
+            || !aiAssistOverlay.isHidden
     }
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -862,6 +870,16 @@ public final class FreeCanvasKeyboardView: UIView {
         }
         addSubview(textEditOverlay)
 
+        translationOverlay.onDismiss = { [weak self] in
+            self?.translationOverlay.isHidden = true
+        }
+        addSubview(translationOverlay)
+
+        aiAssistOverlay.onDismiss = { [weak self] in
+            self?.aiAssistOverlay.isHidden = true
+        }
+        addSubview(aiAssistOverlay)
+
         setupFloatingDragBar()
     }
 
@@ -992,6 +1010,8 @@ public final class FreeCanvasKeyboardView: UIView {
         emojiOverlay.configure(recentItems: recentEmojis, isDarkAppearance: isDarkAppearance)
         trackpadOverlay.configure(isDarkAppearance: isDarkAppearance)
         textEditOverlay.configure(isDarkAppearance: isDarkAppearance)
+        translationOverlay.applyAppearance(isDarkAppearance: isDarkAppearance)
+        aiAssistOverlay.applyAppearance(isDarkAppearance: isDarkAppearance)
     }
 
     private func syncBackground(force: Bool) {
@@ -1624,6 +1644,18 @@ public final class FreeCanvasKeyboardView: UIView {
             } else {
                 dismissAllOverlays()
             }
+        case .openTranslationPanel:
+            if translationOverlay.isHidden {
+                presentTranslationOverlay()
+            } else {
+                dismissAllOverlays()
+            }
+        case .openAIAssistPanel:
+            if aiAssistOverlay.isHidden {
+                presentAIAssistOverlay()
+            } else {
+                dismissAllOverlays()
+            }
         default:
             break
         }
@@ -1671,7 +1703,7 @@ public final class FreeCanvasKeyboardView: UIView {
         switch action {
         case .character, .insertText, .space:
             return false
-        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard, .toggleOneHanded, .openSnippets, .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad, .toggleTraditionalChinese, .cycleUnicodeFontStyle, .openTextEditPanel, .toggleFloatingMode, .macro:
+        case .backspace, .enter, .shift, .switchLayer, .toggleLanguage, .switchPreset, .nextKeyboard, .dismissKeyboard, .moveCursor, .pasteClipboard, .toggleOneHanded, .openSnippets, .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad, .toggleTraditionalChinese, .cycleUnicodeFontStyle, .openTextEditPanel, .toggleFloatingMode, .openTranslationPanel, .openAIAssistPanel, .macro:
             return true
         }
     }

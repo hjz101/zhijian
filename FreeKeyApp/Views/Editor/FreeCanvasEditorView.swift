@@ -208,7 +208,7 @@ final class LiveTestSession {
             onDismiss()
         case .nextKeyboard, .switchPreset, .toggleOneHanded, .openSnippets,
              .openClipboardHistory, .openEmojiPanel, .cycleInputSchema, .toggleTrackpad,
-             .openTextEditPanel, .toggleFloatingMode:
+             .openTextEditPanel, .toggleFloatingMode, .openTranslationPanel, .openAIAssistPanel:
             break
         case .toggleTraditionalChinese:
             isTraditionalChinese.toggle()

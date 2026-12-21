@@ -41,6 +41,8 @@ private enum CompactAction: Codable {
         case .cycleUnicodeFontStyle: self = .tag("uf")
         case .openTextEditPanel: self = .tag("te")
         case .toggleFloatingMode: self = .tag("fl")
+        case .openTranslationPanel: self = .tag("tr")
+        case .openAIAssistPanel: self = .tag("ai")
         }
     }
 
@@ -95,6 +97,8 @@ private enum CompactAction: Codable {
             case "uf": return .cycleUnicodeFontStyle
             case "te": return .openTextEditPanel
             case "fl": return .toggleFloatingMode
+            case "tr": return .openTranslationPanel
+            case "ai": return .openAIAssistPanel
             default: return .insertText("")
             }
         }

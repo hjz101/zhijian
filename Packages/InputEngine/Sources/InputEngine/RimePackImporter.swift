@@ -23,6 +23,7 @@ public enum RimePackImporter {
     public static func importPack(
         from sourceURL: URL,
         displayName: String?,
+        baseDictURL: URL? = nil,
         into store: RimePackStore
     ) throws -> RimePackSummary {
         let fm = FileManager.default
@@ -54,6 +55,13 @@ public enum RimePackImporter {
             sourceRoot = extractedDir
             schemaId = dictName
             fallbackName = rawStem.isEmpty ? dictName : rawStem
+        } else if lowerName.hasSuffix(".txt") {
+            return try importCellDict(
+                from: sourceURL,
+                displayName: displayName,
+                baseDictURL: baseDictURL,
+                into: store
+            )
         } else if lowerName.hasSuffix(".zip") {
             try extractZipSafely(from: sourceURL, to: extractedDir)
             sourceRoot = unwrapSingleRootDirectory(in: extractedDir, fileManager: fm)
@@ -82,6 +90,119 @@ public enum RimePackImporter {
             id: UUID(),
             name: finalName,
             schemaId: schemaId,
+            compiledSizeBytes: compiledSize
+        )
+        try store.registerCompiledPack(summary, stagingDirectory: compiledDir)
+        return summary
+    }
+
+    /// Parses a `.txt` or `.dict.yaml` cell dictionary, merges it with an optional bundled
+    /// MIT base dictionary, compiles it via `librime`, and registers the pack atomically.
+    @discardableResult
+    public static func importCellDict(
+        from sourceURL: URL,
+        displayName: String?,
+        baseDictURL: URL?,
+        into store: RimePackStore
+    ) throws -> RimePackSummary {
+        let fm = FileManager.default
+        let attrs = try fm.attributesOfItem(atPath: sourceURL.path)
+        let fileSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        guard fileSize <= maxUnzippedBytes else {
+            throw RimePackImportError.archiveTooLarge
+        }
+
+        let lowerName = sourceURL.lastPathComponent.lowercased()
+        guard lowerName.hasSuffix(".txt") || lowerName.hasSuffix(".dict.yaml") else {
+            throw RimePackImportError.corruptArchive
+        }
+
+        let rawText = Self.decodeTextWithFallback(from: sourceURL)
+        let entries = CellDictParser.parse(rawText)
+        guard !entries.isEmpty else {
+            throw RimePackImportError.missingSchemaOrDict
+        }
+
+        let baseDictYAML: String?
+        var precompiledBaseDir: URL?
+        var precompiledBaseName: String?
+        if let baseDictURL, fm.fileExists(atPath: baseDictURL.path) {
+            if baseDictURL.lastPathComponent.lowercased().hasSuffix(".table.bin") {
+                let baseName = String(baseDictURL.lastPathComponent.dropLast(".table.bin".count))
+                let dir = baseDictURL.deletingLastPathComponent()
+                let prismURL = dir.appendingPathComponent("\(baseName).prism.bin")
+                if !baseName.isEmpty && fm.fileExists(atPath: prismURL.path) {
+                    precompiledBaseDir = dir
+                    precompiledBaseName = baseName
+                }
+                baseDictYAML = nil
+            } else {
+                baseDictYAML = Self.decodeTextWithFallback(from: baseDictURL)
+            }
+        } else {
+            baseDictYAML = nil
+        }
+
+        let rawStem: String
+        if lowerName.hasSuffix(".dict.yaml") {
+            rawStem = String(sourceURL.lastPathComponent.dropLast(".dict.yaml".count))
+        } else {
+            rawStem = sourceURL.deletingPathExtension().lastPathComponent
+        }
+        let dictName = sanitizeIdentifier("cell_\(rawStem)")
+        let mergedYAML = CellDictParser.renderMergedRimeDictYAML(
+            dictName: dictName,
+            cellEntries: entries,
+            baseDictYAML: baseDictYAML
+        )
+
+        let workspace = fm.temporaryDirectory
+            .appendingPathComponent("freekey-cell-import-\(UUID().uuidString)", isDirectory: true)
+        let sourceDir = workspace.appendingPathComponent("source", isDirectory: true)
+        let compiledDir = workspace.appendingPathComponent("compiled", isDirectory: true)
+        defer { try? fm.removeItem(at: workspace) }
+
+        try fm.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        let destDict = sourceDir.appendingPathComponent("\(dictName).dict.yaml")
+        try Data(mergedYAML.utf8).write(to: destDict, options: .atomic)
+        try writeWrapperSchema(dictName: dictName, into: sourceDir)
+
+        let overlay: ((URL) throws -> Void)?
+        if let baseDir = precompiledBaseDir, let baseName = precompiledBaseName {
+            overlay = { outputDir in
+                let tableDst = outputDir.appendingPathComponent("\(baseName).table.bin")
+                let prismDst = outputDir.appendingPathComponent("\(baseName).prism.bin")
+                if !fm.fileExists(atPath: tableDst.path) {
+                    try fm.copyItem(at: baseDir.appendingPathComponent("\(baseName).table.bin"), to: tableDst)
+                }
+                if !fm.fileExists(atPath: prismDst.path) {
+                    try fm.copyItem(at: baseDir.appendingPathComponent("\(baseName).prism.bin"), to: prismDst)
+                }
+                try writeCellMergedWrapperSchema(dictName: dictName, baseDictName: baseName, into: outputDir)
+            }
+        } else {
+            overlay = nil
+        }
+
+        try RimeInputEngine.compileExternalPack(
+            sourceDir: sourceDir,
+            schemaId: dictName,
+            outputDir: compiledDir,
+            postCompileOverlay: overlay
+        )
+
+        let compiledSize = directorySizeBytes(at: compiledDir, fileManager: fm)
+        guard compiledSize <= maxCompiledBytes else {
+            throw RimePackImportError.compiledPackTooLarge
+        }
+
+        let cleanDisplay = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackName = rawStem.isEmpty ? dictName : rawStem
+        let finalName = (cleanDisplay?.isEmpty == false) ? cleanDisplay! : fallbackName
+        let summary = RimePackSummary(
+            id: UUID(),
+            name: finalName,
+            schemaId: dictName,
             compiledSizeBytes: compiledSize
         )
         try store.registerCompiledPack(summary, stagingDirectory: compiledDir)
@@ -410,6 +531,97 @@ public enum RimePackImporter {
         try Data(schemaYaml.utf8).write(to: dir.appendingPathComponent("\(dictName).schema.yaml"), options: .atomic)
     }
 
+    /// Dual-translator Rime schema pairing a newly compiled domain cell dictionary (`table_translator@cell_dict`)
+    /// with the precompiled bundled MIT base pinyin dictionary (`script_translator` -> `baseDictName`),
+    /// preserving all 65,000 everyday base words with zero extra app-bundle size.
+    private static func writeCellMergedWrapperSchema(
+        dictName: String,
+        baseDictName: String,
+        into dir: URL
+    ) throws {
+        let defaultYaml = """
+        config_version: "1.0"
+        schema_list:
+          - schema: \(dictName)
+        menu:
+          page_size: 9
+        key_binder:
+          bindings:
+            - { when: has_menu, accept: minus, send: Page_Up }
+            - { when: has_menu, accept: equal, send: Page_Down }
+        """
+        let schemaYaml = """
+        schema:
+          schema_id: \(dictName)
+          name: \(dictName)
+          version: "1.0"
+        switches:
+          - name: ascii_mode
+            reset: 0
+            states: [中文, 英文]
+          - name: ascii_punct
+            reset: 0
+            states: [，。, ",."]
+        engine:
+          processors:
+            - ascii_composer
+            - recognizer
+            - key_binder
+            - speller
+            - punctuator
+            - selector
+            - navigator
+            - express_editor
+          segmentors:
+            - ascii_segmentor
+            - matcher
+            - abc_segmentor
+            - punct_segmentor
+            - fallback_segmentor
+          translators:
+            - punct_translator
+            - script_translator@cell_dict
+            - script_translator
+        speller:
+          alphabet: zyxwvutsrqponmlkjihgfedcba
+          delimiter: " '"
+          algebra:
+            - abbrev/^([a-z]).+$/$1/
+            - abbrev/^([zcs]h).+$/$1/
+            - derive/^([nl])ve$/$1ue/
+            - derive/^([jqxy])u/$1v/
+        cell_dict:
+          dictionary: \(dictName)
+          prism: \(dictName)
+          enable_user_dict: false
+          enable_sentence: false
+          enable_encoder: false
+          encode_commit_history: false
+          initial_quality: 2.0
+        translator:
+          dictionary: \(baseDictName)
+          prism: \(baseDictName)
+          enable_user_dict: true
+          enable_sentence: true
+          enable_encoder: false
+          encode_commit_history: false
+          initial_quality: 1.0
+        punctuator:
+          half_shape:
+            ",": "，"
+            ".": "。"
+            "?": "？"
+            "!": "！"
+            ";": "；"
+            ":": "："
+            "/": "、"
+        key_binder:
+          import_preset: default
+        """
+        try Data(defaultYaml.utf8).write(to: dir.appendingPathComponent("default.yaml"), options: .atomic)
+        try Data(schemaYaml.utf8).write(to: dir.appendingPathComponent("\(dictName).schema.yaml"), options: .atomic)
+    }
+
     private static func extractYamlField(_ key: String, from text: String) -> String? {
         let prefix = "\(key):"
         for rawLine in text.components(separatedBy: .newlines) {
@@ -429,6 +641,24 @@ public enum RimePackImporter {
             }
         }
         return nil
+    }
+
+    private static func decodeTextWithFallback(from url: URL) -> String {
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return "" }
+        let decoded: String
+        if let utf8 = String(data: data, encoding: .utf8) {
+            decoded = utf8
+        } else if let utf16 = String(data: data, encoding: .utf16) {
+            decoded = utf16
+        } else {
+            let gb18030 = String.Encoding(
+                rawValue: CFStringConvertEncodingToNSStringEncoding(
+                    CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+                )
+            )
+            decoded = String(data: data, encoding: gb18030) ?? ""
+        }
+        return decoded.hasPrefix("\u{FEFF}") ? String(decoded.dropFirst()) : decoded
     }
 
     private static func sanitizeIdentifier(_ raw: String) -> String {

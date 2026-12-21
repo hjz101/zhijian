@@ -114,6 +114,11 @@ final class DictionaryManagerViewModel {
                 }
             }
             let fm = FileManager.default
+            if let fileSize = try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+               Int64(fileSize) > RimePackImporter.maxUnzippedBytes {
+                lastErrorMessage = Self.localizedMessage(for: RimePackImportError.archiveTooLarge)
+                return
+            }
             let tempDir = fm.temporaryDirectory
                 .appendingPathComponent("freekey-import-copy-\(UUID().uuidString)", isDirectory: true)
             try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -126,6 +131,7 @@ final class DictionaryManagerViewModel {
         }
 
         let storeRef = store
+        let baseDictURL = Self.bundledBasePinyinTableURL()
         do {
             let summary = try await Task.detached(priority: .userInitiated) {
                 defer {
@@ -134,6 +140,7 @@ final class DictionaryManagerViewModel {
                 return try RimePackImporter.importPack(
                     from: stagedFileURL,
                     displayName: displayName,
+                    baseDictURL: baseDictURL,
                     into: storeRef
                 )
             }.value
@@ -143,6 +150,13 @@ final class DictionaryManagerViewModel {
             reload()
             lastErrorMessage = Self.localizedMessage(for: error)
         }
+    }
+
+    static func bundledBasePinyinTableURL() -> URL? {
+        guard let plugInsURL = Bundle.main.builtInPlugInsURL else { return nil }
+        let candidate = plugInsURL
+            .appendingPathComponent("FreeKeyExtension.appex/RimeData/freekey_pinyin.table.bin", isDirectory: false)
+        return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
     }
 
     static func formatBytes(_ bytes: Int64) -> String {
@@ -162,7 +176,7 @@ final class DictionaryManagerViewModel {
             case .pathTraversalDetected:
                 return "词库包包含不安全的路径或符号链接，已拒绝导入。"
             case .missingSchemaOrDict:
-                return "未在压缩包中找到 .schema.yaml 或 .dict.yaml 文件。"
+                return "未在文件中找到有效词条、.schema.yaml 或 .dict.yaml。"
             case let .compileFailed(detail):
                 return "Rime 词库编译失败：\(detail)"
             case .compiledPackTooLarge:
@@ -170,7 +184,7 @@ final class DictionaryManagerViewModel {
             case .probeProducedNoCandidates:
                 return "词库编译完成但未能产出任何候选词，已自动取消导入。"
             case .corruptArchive:
-                return "仅支持合法的 .zip Rime 方案包或单个 .dict.yaml 词库文件。"
+                return "仅支持合法的 .zip Rime 方案包、.dict.yaml 或 .txt 细胞词库文件。"
             }
         }
         return "导入词库失败：\(error.localizedDescription)"

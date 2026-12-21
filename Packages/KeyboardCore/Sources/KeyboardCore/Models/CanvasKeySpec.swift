@@ -99,6 +99,8 @@ public enum KeyAction: Codable, Hashable, Sendable {
     case cycleUnicodeFontStyle
     case openTextEditPanel
     case toggleFloatingMode
+    case openTranslationPanel
+    case openAIAssistPanel
 
     public func sanitized() -> KeyAction {
         switch self {
