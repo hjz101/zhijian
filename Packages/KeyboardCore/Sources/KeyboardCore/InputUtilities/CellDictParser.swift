@@ -28,12 +28,12 @@ public enum CellDictParser: Sendable {
         var orderedKeys: [String] = []
         let cap = max(1, min(maxCount, maxEntries))
 
-        for (index, rawLine) in lines.enumerated() {
+        for rawLine in lines {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
 
-            // Skip optional Rime YAML header (`---` ... `...`).
-            if index < 30 && trimmed == "---" && !seenHeaderStart {
+            // Skip optional Rime YAML header (`---` ... `...`) before any entries are parsed.
+            if orderedKeys.isEmpty && trimmed == "---" && !seenHeaderStart {
                 inYamlHeader = true
                 seenHeaderStart = true
                 continue
@@ -61,19 +61,27 @@ public enum CellDictParser: Sendable {
         return orderedKeys.compactMap { bestByKey[$0] }
     }
 
-    /// Renders a valid Rime `.dict.yaml` file merging parsed cell entries with an optional base `.dict.yaml`.
+    /// Renders a valid Rime `.dict.yaml` file merging parsed cell entries with an optional base `.dict.yaml`
+    /// or precompiled `import_tables` references.
     public static func renderMergedRimeDictYAML(
         dictName: String,
         cellEntries: [CellDictEntry],
-        baseDictYAML: String? = nil
+        baseDictYAML: String? = nil,
+        importTables: [String] = []
     ) -> String {
         var lines: [String] = [
             "---",
             "name: \(dictName)",
             "version: \"1.0\"",
             "sort: by_weight",
-            "...",
         ]
+        if !importTables.isEmpty {
+            lines.append("import_tables:")
+            for table in importTables where !table.isEmpty {
+                lines.append("  - \(table)")
+            }
+        }
+        lines.append("...")
 
         var seenPairs = Set<String>()
         seenPairs.reserveCapacity(cellEntries.count + 1024)
@@ -171,9 +179,14 @@ public enum CellDictParser: Sendable {
     }
 
     private static func normalizeCode(_ raw: String) -> String {
-        let tokens = raw
-            .lowercased()
+        var normalized = raw.lowercased()
+        for uChar in ["ü", "ǖ", "ǘ", "ǚ", "ǜ"] {
+            normalized = normalized.replacingOccurrences(of: uChar, with: "v")
+        }
+        normalized = normalized
+            .folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US_POSIX"))
             .replacingOccurrences(of: "'", with: " ")
+        let tokens = normalized
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .map { $0.filter { $0.isASCII && $0.isLetter } }
             .filter { !$0.isEmpty }

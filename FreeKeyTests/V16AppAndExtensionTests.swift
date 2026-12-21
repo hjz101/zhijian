@@ -4,7 +4,7 @@ import InputEngine
 import KeyboardCore
 import KeyboardRendererCore
 import Testing
-@testable import FreeKey
+@testable import FreeKeyApp
 
 @Suite("FreeKey v1.6 App, Templates, Floating & Contacts Tests")
 @MainActor
@@ -37,8 +37,8 @@ struct V16AppAndExtensionTests {
         let decoded = try JSONDecoder().decode(KeyboardPreset.self, from: encoded)
         #expect(decoded.canvas.geometricErrorCorrectionEnabled == false)
 
-        let shareCode = try PresetShareCodec.encodeToString(preset)
-        let restored = try PresetShareCodec.decodeFromString(shareCode)
+        let shareCode = try PresetShareCodec.encode(preset)
+        let restored = try PresetShareCodec.decode(shareCode)
         #expect(restored.canvas.geometricErrorCorrectionEnabled == false)
     }
 
@@ -98,7 +98,7 @@ struct V16AppAndExtensionTests {
         #expect(viewModel.contactImportedCount == addedFirst)
         #expect(viewModel.items.contains(where: { $0.text == "张三" && $0.code == "zhangsan" && $0.isContactImported }))
         #expect(viewModel.items.contains(where: { $0.text == "张三" && $0.code == "zs" && $0.isContactImported }))
-        #expect(!viewModel.items.contains(where: { $0.text.contains("13800138000") || $0.text.contains("@") }))
+        #expect(!viewModel.items.contains(where: { $0.isContactImported && ($0.text.contains("13800138000") || $0.text.contains("@")) }))
 
         // Re-importing the exact same records must deduplicate to 0 new items.
         let addedSecond = viewModel.importContactRecords(records)

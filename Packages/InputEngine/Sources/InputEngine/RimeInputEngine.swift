@@ -169,7 +169,8 @@ private final class RimeRuntime: @unchecked Sendable {
         sourceDir: URL,
         schemaId: String,
         outputDir: URL,
-        maxCompiledBytes: Int64
+        maxCompiledBytes: Int64,
+        postCompileOverlay: ((URL) throws -> Void)? = nil
     ) throws {
         guard let api = rime_get_api() else {
             throw RimePackImportError.compileFailed("Rime API unavailable")
@@ -276,6 +277,10 @@ private final class RimeRuntime: @unchecked Sendable {
 
         guard hasTableOrPrism else {
             throw RimePackImportError.compileFailed("No compiled .table.bin or .prism.bin produced")
+        }
+
+        if let postCompileOverlay {
+            try postCompileOverlay(outputDir)
         }
 
         let totalBytes = Self.directorySizeBytes(at: outputDir, fileManager: fm)
@@ -536,19 +541,40 @@ public final class RimeInputEngine: InputMethodEngine, @unchecked Sendable {
         }
     }
 
+    /// Queries candidate items for an alternative pinyin input in a short-lived isolated Rime session
+    /// without mutating the active composition state (used for F01 runtime fuzzy pinyin fallback).
+    public func lookupCandidates(forInput rawInput: String, limit: Int) -> [CandidateItem] {
+        guard !rawInput.isEmpty, limit > 0 else { return [] }
+        return runtime.performSync {
+            guard let api, runtimeGeneration == runtime.generation else { return [] }
+            let tempSession = api.pointee.create_session()
+            guard tempSession != 0 else { return [] }
+            defer { _ = api.pointee.destroy_session(tempSession) }
+            _ = api.pointee.select_schema(tempSession, _activeSchemaId)
+            api.pointee.set_option(tempSession, "ascii_mode", false)
+            api.pointee.set_option(tempSession, "ascii_punct", false)
+            for scalar in rawInput.unicodeScalars where scalar.value >= 0x20 && scalar.value <= 0x7E {
+                _ = api.pointee.process_key(tempSession, Int32(scalar.value), 0)
+            }
+            return fetchCandidatesLocked(api: api, sessionId: tempSession, startIndex: 0, limit: limit).items
+        }
+    }
+
     /// Exclusively compiles an external Rime source directory on the global serial runtime queue,
     /// verifies total runtime artifact size (<= 20 MB), and runs an `'a'`-key candidate probe.
     public static func compileExternalPack(
         sourceDir: URL,
         schemaId: String,
-        outputDir: URL
+        outputDir: URL,
+        postCompileOverlay: ((URL) throws -> Void)? = nil
     ) throws {
         try RimeRuntime.shared.performSync {
             try RimeRuntime.shared.runExclusiveMaintenance(
                 sourceDir: sourceDir,
                 schemaId: schemaId,
                 outputDir: outputDir,
-                maxCompiledBytes: RimePackImporter.maxCompiledBytes
+                maxCompiledBytes: RimePackImporter.maxCompiledBytes,
+                postCompileOverlay: postCompileOverlay
             )
         }
     }

@@ -101,7 +101,7 @@ struct DictionaryManagerView: View {
 
             Section("外部导入词库（\(viewModel.packs.count)）") {
                 if viewModel.packs.isEmpty {
-                    Text("支持导入 Rime 方案压缩包（.zip）或单个词库文件（.dict.yaml），如雾凇拼音、五笔、粤拼等。主 App 会离线编译后安全同步给键盘。")
+                    Text("支持导入 Rime 方案压缩包（.zip）、单个词库（.dict.yaml）或纯文本细胞词库（.txt，每行「词条 拼音 词频」或纯汉字词表）。主 App 会离线编译校验后安全同步给键盘。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } else {

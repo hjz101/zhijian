@@ -76,7 +76,7 @@ public struct ToolbarItemSpec: Codable, Hashable, Sendable, Identifiable {
         self.action = action
     }
 
-    /// All 15 supported toolbar items (7 enabled by default, 8 disabled by default).
+    /// All 19 supported toolbar items (7 enabled by default, 12 disabled by default).
     public static let defaultItems: [ToolbarItemSpec] = [
         ToolbarItemSpec(
             kind: .switchPreset,

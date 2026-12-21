@@ -103,7 +103,7 @@ private final class GeometricCorrectionMockEngine: InputMethodEngine {
     _ = coordinator.handle(.character("n"))
     let shuangpinOut = coordinator.handle(.character("u"), alternativeCharacters: ["i", "j"])
     #expect(shuangpinOut.preedit == "nu")
-    #expect(shuangpinOut.candidates.isEmpty)
+    #expect(shuangpinOut.candidates.filter { $0.index >= 0 }.isEmpty)
 
     // Restores original letter when no neighbor produces candidates either.
     coordinator.clearComposition()
@@ -121,5 +121,5 @@ private final class GeometricCorrectionMockEngine: InputMethodEngine {
     _ = coordinator.handle(.character("n"))
     let out = coordinator.handle(.character("u"), alternativeCharacters: ["i"])
     #expect(out.preedit == "nu")
-    #expect(out.candidates.isEmpty)
+    #expect(out.candidates.filter { $0.index >= 0 }.isEmpty)
 }

@@ -102,12 +102,29 @@ struct GalleryView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("词库与多方案管理（Rime）")
                                     .font(.subheadline.weight(.medium))
-                                Text("内置全拼/小鹤/自然码/九宫格 · 支持导入 .zip / .dict.yaml")
+                                Text("内置全拼/小鹤/自然码/九宫格 · 支持 .zip / .dict.yaml / .txt 细胞词库")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                         } icon: {
                             Image(systemName: "books.vertical")
+                                .foregroundStyle(.tint)
+                        }
+                    }
+
+                    NavigationLink {
+                        AISettingsView()
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("AI 助手与边打边译")
+                                    .font(.subheadline.weight(.medium))
+                                Text("端侧优先 / BYOK 自带密钥 · 实时翻译、润色与自定义 Prompt")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "sparkles")
                                 .foregroundStyle(.tint)
                         }
                     }

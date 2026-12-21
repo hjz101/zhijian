@@ -58,6 +58,7 @@ public protocol InputMethodEngine: AnyObject {
     func releaseTransientMemory()
     func selectSchema(_ schemaId: String) -> Bool
     func applyFuzzyPinyin(_ config: FuzzyPinyinConfig)
+    func lookupCandidates(forInput rawInput: String, limit: Int) -> [CandidateItem]
 }
 
 public extension InputMethodEngine {
@@ -72,6 +73,10 @@ public extension InputMethodEngine {
     }
 
     func applyFuzzyPinyin(_ config: FuzzyPinyinConfig) {}
+
+    func lookupCandidates(forInput rawInput: String, limit: Int) -> [CandidateItem] {
+        []
+    }
 
     func fetchCandidatesPage(page: Int, pageSize: Int) -> (items: [CandidateItem], hasMore: Bool) {
         let items = fetchCandidates(page: page, pageSize: pageSize)

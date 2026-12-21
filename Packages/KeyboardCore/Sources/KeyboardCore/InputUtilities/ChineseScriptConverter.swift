@@ -8,23 +8,46 @@ public enum ChineseScriptConverter {
     private static let hantToHans = StringTransform("Hant-Hans")
 
     /// Converts Simplified Chinese text to Traditional Chinese.
+    /// Protects disambiguated phrase spans with Private Use Area placeholders before ICU runs
+    /// so identity-protected phrases (e.g. 「皇后」「公里」) are never overwritten by ICU.
     public static func toTraditional(_ text: String) -> String {
-        guard !text.isEmpty else { return text }
-        var output = text
-        for (simp, trad) in s2tPhrases where output.contains(simp) {
-            output = output.replacingOccurrences(of: simp, with: trad)
-        }
-        return output.applyingTransform(hansToHant, reverse: false) ?? output
+        convert(text, transform: hansToHant, pairs: s2tPhrases.map { ($0.0, $0.1) })
     }
 
     /// Converts Traditional Chinese text to Simplified Chinese.
     public static func toSimplified(_ text: String) -> String {
+        convert(text, transform: hantToHans, pairs: s2tPhrases.map { ($0.1, $0.0) })
+    }
+
+    private static func convert(
+        _ text: String,
+        transform: StringTransform,
+        pairs: [(String, String)]
+    ) -> String {
         guard !text.isEmpty else { return text }
-        var output = text
-        for (simp, trad) in s2tPhrases where output.contains(trad) {
-            output = output.replacingOccurrences(of: trad, with: simp)
+        var working = text
+        var restorations: [(token: String, target: String)] = []
+        var tokenIndex: UInt32 = 0xE000
+
+        for (source, target) in pairs where working.contains(source) {
+            // Find an unused PUA scalar as an atomic placeholder that ICU leaves untouched.
+            while tokenIndex <= 0xF8FF {
+                guard let scalar = UnicodeScalar(tokenIndex) else { break }
+                let token = String(scalar)
+                tokenIndex += 1
+                if !working.contains(token) {
+                    working = working.replacingOccurrences(of: source, with: token)
+                    restorations.append((token, target))
+                    break
+                }
+            }
         }
-        return output.applyingTransform(hantToHans, reverse: false) ?? output
+
+        var transformed = working.applyingTransform(transform, reverse: false) ?? working
+        for (token, target) in restorations {
+            transformed = transformed.replacingOccurrences(of: token, with: target)
+        }
+        return transformed
     }
 
     // High-frequency phrase disambiguation where context matters (e.g., 发 -> 髮 vs 發, 面 -> 麵 vs 面).

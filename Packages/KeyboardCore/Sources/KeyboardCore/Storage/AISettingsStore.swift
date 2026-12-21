@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -168,17 +169,23 @@ public struct AISettingsConfig: Codable, Equatable, Sendable {
         )
     }
 
-    /// Validates and returns the user-configured BYOK endpoint URL (must be `https` or local `http`).
+    /// Validates and returns the user-configured BYOK endpoint URL (`https://`, or `http://` strictly for local/loopback hosts).
     public func resolvedBYOKEndpointURL() -> URL? {
         let trimmed = endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let components = URLComponents(string: trimmed),
               let scheme = components.scheme?.lowercased(),
-              scheme == "https" || scheme == "http",
-              let host = components.host, !host.isEmpty else {
+              let host = components.host?.lowercased(), !host.isEmpty else {
             return nil
         }
-        return components.url
+        if scheme == "https" {
+            return components.url
+        }
+        if scheme == "http" {
+            let isLocalHost = (host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local"))
+            return isLocalHost ? components.url : nil
+        }
+        return nil
     }
 }
 
@@ -271,5 +278,130 @@ public enum KeychainSecretStore: Sendable {
             query[kSecAttrAccessGroup as String] = accessGroup
         }
         return query
+    }
+}
+
+/// Shared BYOK secret storage bridging `FreeKeyApp` and `FreeKeyExtension`.
+/// Stores secrets in Keychain and, when an App Group `rootDirectory` is supplied, also seals them with
+/// a per-install random 256-bit AES-GCM key inside the protected App Group container (`.freekey_secrets.sealed`
+/// + `.freekey_vault.key`, both `completeFileProtectionUntilFirstUserAuthentication` and excluded from backups)
+/// so unsigned sideloaded builds without shared `keychain-access-groups` still work cross-process without plaintext.
+/// Privacy invariant: these files are NEVER read by `FullBackupCodec`, `PresetPackageCodec`, or `PresetShareCodec`.
+public enum AISecretVault: Sendable {
+    private static let sealedFileName = ".freekey_secrets.sealed"
+    private static let keyFileName = ".freekey_vault.key"
+
+    @discardableResult
+    public static func saveAIKey(_ key: String, rootDirectory: URL?) -> Bool {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return deleteAIKey(rootDirectory: rootDirectory)
+        }
+        let kcOK = KeychainSecretStore.save(secret: trimmed, account: KeychainSecretStore.aiAPIKeyAccount)
+        if let rootDirectory {
+            let vaultOK = saveSealed(secret: trimmed, account: KeychainSecretStore.aiAPIKeyAccount, rootDirectory: rootDirectory)
+            return vaultOK
+        }
+        return kcOK
+    }
+
+    public static func loadAIKey(rootDirectory: URL?) -> String? {
+        if let sealed = loadSealed(account: KeychainSecretStore.aiAPIKeyAccount, rootDirectory: rootDirectory),
+           !sealed.isEmpty {
+            return sealed
+        }
+        if let kc = KeychainSecretStore.load(account: KeychainSecretStore.aiAPIKeyAccount),
+           !kc.isEmpty {
+            return kc
+        }
+        return nil
+    }
+
+    public static func hasAIKey(rootDirectory: URL?) -> Bool {
+        loadAIKey(rootDirectory: rootDirectory) != nil
+    }
+
+    @discardableResult
+    public static func deleteAIKey(rootDirectory: URL?) -> Bool {
+        let kcOK = KeychainSecretStore.delete(account: KeychainSecretStore.aiAPIKeyAccount)
+        let vaultOK = deleteSealed(account: KeychainSecretStore.aiAPIKeyAccount, rootDirectory: rootDirectory)
+        return kcOK || vaultOK
+    }
+
+    private static func loadOrCreateSymmetricKey(for rootDirectory: URL) throws -> SymmetricKey {
+        let fm = FileManager.default
+        try fm.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        var keyURL = rootDirectory.appendingPathComponent(keyFileName, isDirectory: false)
+        if let existing = try? Data(contentsOf: keyURL), existing.count == 32 {
+            return SymmetricKey(data: existing)
+        }
+        let fresh = SymmetricKey(size: .bits256)
+        let raw = fresh.withUnsafeBytes { Data($0) }
+        try raw.write(to: keyURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? keyURL.setResourceValues(values)
+        return fresh
+    }
+
+    private static func loadExistingSymmetricKey(for rootDirectory: URL) -> SymmetricKey? {
+        let keyURL = rootDirectory.appendingPathComponent(keyFileName, isDirectory: false)
+        guard let existing = try? Data(contentsOf: keyURL), existing.count == 32 else {
+            return nil
+        }
+        return SymmetricKey(data: existing)
+    }
+
+    private static func saveSealed(secret: String, account: String, rootDirectory: URL?) -> Bool {
+        guard let rootDirectory else { return false }
+        var map = loadAllSealed(rootDirectory: rootDirectory)
+        map[account] = secret
+        return writeAllSealed(map, rootDirectory: rootDirectory)
+    }
+
+    private static func loadSealed(account: String, rootDirectory: URL?) -> String? {
+        guard let rootDirectory else { return nil }
+        return loadAllSealed(rootDirectory: rootDirectory)[account]
+    }
+
+    private static func deleteSealed(account: String, rootDirectory: URL?) -> Bool {
+        guard let rootDirectory else { return true }
+        var map = loadAllSealed(rootDirectory: rootDirectory)
+        map.removeValue(forKey: account)
+        let url = rootDirectory.appendingPathComponent(sealedFileName, isDirectory: false)
+        if map.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+            return true
+        }
+        return writeAllSealed(map, rootDirectory: rootDirectory)
+    }
+
+    private static func loadAllSealed(rootDirectory: URL) -> [String: String] {
+        let url = rootDirectory.appendingPathComponent(sealedFileName, isDirectory: false)
+        guard let key = loadExistingSymmetricKey(for: rootDirectory),
+              let combined = try? Data(contentsOf: url),
+              let box = try? AES.GCM.SealedBox(combined: combined),
+              let plain = try? AES.GCM.open(box, using: key),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: plain) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private static func writeAllSealed(_ map: [String: String], rootDirectory: URL) -> Bool {
+        do {
+            let key = try loadOrCreateSymmetricKey(for: rootDirectory)
+            let plain = try JSONEncoder().encode(map)
+            let sealed = try AES.GCM.seal(plain, using: key)
+            guard let combined = sealed.combined else { return false }
+            var url = rootDirectory.appendingPathComponent(sealedFileName, isDirectory: false)
+            try combined.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? url.setResourceValues(values)
+            return true
+        } catch {
+            return false
+        }
     }
 }
